@@ -135,8 +135,10 @@ textarea {
     transform: none;
   }
 }
+/* "backwards", bukan "both": transform yang tertinggal setelah animasi membuat elemen
+   position: fixed di dalamnya (mis. dialog) ikut tergeser bersama halaman yang di-scroll. */
 .animate-fade-up {
-  animation: fade-up 0.45s var(--ease-out-soft) both;
+  animation: fade-up 0.45s var(--ease-out-soft) backwards;
 }
 
 @keyframes shimmer {
