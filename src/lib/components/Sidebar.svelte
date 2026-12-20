@@ -25,6 +25,7 @@
   ];
 
   function go(route: Route) {
+    store.leaveWatch();
     if (route === "gallery") {
       store.filter = { ...store.filter, favoritesOnly: false, collectionId: null };
     }
@@ -32,6 +33,7 @@
   }
 
   function showFavorites() {
+    store.leaveWatch();
     store.filter = { ...store.filter, favoritesOnly: true, collectionId: null };
     store.route = "gallery";
   }
@@ -151,6 +153,14 @@
   {/if}
 
   <div class="mt-auto shrink-0 p-4">
+    {#if store.player?.mode === "dock"}
+      <!-- Tempat pemutar yang disimpan di menu (pemutarnya sendiri diposisikan di atas ruang ini). -->
+      <div
+        id="player-dock"
+        class="mb-3 w-full"
+        style="height: {store.dockHeight || (store.player.video.audioOnly ? 60 : 172)}px"
+      ></div>
+    {/if}
     <button
       class="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line text-xs font-medium text-muted transition-colors hover:text-fg"
       onclick={() => store.saveSettings({ theme: isDark ? "light" : "dark" })}
