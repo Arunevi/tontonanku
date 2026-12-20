@@ -1,4 +1,4 @@
-name: Build macOS
+name: Build
 
 on:
   pull_request:
@@ -8,22 +8,36 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: build-macos-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build .dmg (${{ matrix.arch }})
-    runs-on: macos-latest
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: apple-silicon
+          - name: macOS (Apple Silicon)
+            arch: apple-silicon
+            os: macos-latest
             target: aarch64-apple-darwin
-          - arch: intel
+            bundles: app,dmg
+          - name: macOS (Intel)
+            arch: intel
+            os: macos-latest
             target: x86_64-apple-darwin
+            bundles: app,dmg
+          - name: Windows (x64)
+            arch: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
     steps:
       - uses: actions/checkout@v4
 
@@ -51,8 +65,8 @@ jobs:
       - name: Unduh sidecar
         run: |
           bash scripts/fetch-sidecars.sh --target ${{ matrix.target }}
-          # Tes Rust berjalan di host (arm64) dan butuh sidecar untuk host juga.
-          if [ "${{ matrix.target }}" != "aarch64-apple-darwin" ]; then
+          # Tes Rust berjalan di host Mac (arm64) dan butuh sidecar untuk host juga.
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
             bash scripts/fetch-sidecars.sh --target aarch64-apple-darwin
           fi
           ls -lh src-tauri/binaries
@@ -63,7 +77,7 @@ jobs:
         run: cargo test
 
       - name: Build aplikasi
-        run: npm run tauri build -- --target ${{ matrix.target }} --bundles app,dmg
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       - name: Uji sidecar di dalam .app
         if: matrix.target == 'aarch64-apple-darwin'
@@ -75,17 +89,35 @@ jobs:
           "$APP/Contents/MacOS/ffprobe" -hide_banner -version | head -1
           "$APP/Contents/MacOS/deno" --version
 
+      # DMG bawaan Tauri memakai kompresi zlib (UDZO). LZMA (ULMO, macOS 10.15+)
+      # membuat berkas unduhan jauh lebih kecil tanpa mengubah isi aplikasi.
+      - name: Kecilkan DMG (LZMA)
+        if: runner.os == 'macOS'
+        run: |
+          for f in src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg; do
+            before=$(du -h "$f" | cut -f1)
+            hdiutil convert "$f" -format ULMO -o "${f%.dmg}.lzma.dmg"
+            mv -f "${f%.dmg}.lzma.dmg" "$f"
+            echo "$(basename "$f"): $before -> $(du -h "$f" | cut -f1)"
+          done
+
       - name: Ukuran hasil build
         run: |
           B=src-tauri/target/${{ matrix.target }}/release/bundle
-          du -sh "$B"/macos/*.app "$B"/dmg/*.dmg
-          du -h "$B"/macos/*.app/Contents/MacOS/* | sort -h
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            du -sh "$B"/macos/*.app "$B"/dmg/*.dmg
+            du -h "$B"/macos/*.app/Contents/MacOS/* | sort -h
+          else
+            ls -l "$B"/nsis/
+          fi
 
       - name: Unggah hasil build
         uses: actions/upload-artifact@v4
         with:
-          name: TontonanKu-macOS-${{ matrix.arch }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          name: TontonanKu-${{ matrix.arch }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -129,12 +161,18 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: TontonanKu ${{ steps.tag.outputs.tag }}
-          files: dist/*.dmg
+          files: |
+            dist/*.dmg
+            dist/*-setup.exe
           generate_release_notes: true
           body: |
-            Unduh sesuai Mac kamu:
-            - **aarch64** → Mac Apple Silicon (M1/M2/M3/M4)
-            - **x64** → Mac Intel
+            Unduh sesuai perangkatmu:
+            - **aarch64.dmg** → Mac Apple Silicon (M1/M2/M3/M4)
+            - **x64.dmg** → Mac Intel
+            - **x64-setup.exe** → Windows 10/11 (64-bit)
 
-            Aplikasi belum ditandatangani sertifikat Apple. Saat pertama dibuka: klik kanan → **Buka**,
+            Versi yang punya menu **Pengaturan → Pembaruan aplikasi** bisa memperbarui langsung dari aplikasi.
+
+            Aplikasi belum ditandatangani sertifikat. Di Mac, saat pertama dibuka: klik kanan → **Buka**,
             atau jalankan `xattr -dr com.apple.quarantine /Applications/TontonanKu.app`.
+            Di Windows, bila SmartScreen muncul: **More info → Run anyway**.

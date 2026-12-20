@@ -55,6 +55,11 @@
       "binaries/ffprobe",
       "binaries/deno"
     ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-",
