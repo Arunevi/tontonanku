@@ -13,6 +13,15 @@
   import Modal from "./lib/components/Modal.svelte";
   import ToolsSetup from "./lib/components/ToolsSetup.svelte";
   import { drag, onDrop } from "./lib/drag.svelte";
+  import SubscriptionsPage from "./lib/pages/SubscriptionsPage.svelte";
+  import StoragePage from "./lib/pages/StoragePage.svelte";
+  import RenameDialog from "./lib/components/RenameDialog.svelte";
+  import ImportDialog from "./lib/components/ImportDialog.svelte";
+  import ShareDialog from "./lib/components/ShareDialog.svelte";
+  import PartyDialog from "./lib/components/PartyDialog.svelte";
+  import { initParty } from "./lib/party.svelte";
+  import { FileInput, LoaderCircle } from "@lucide/svelte";
+  import { formatBytes } from "./lib/format";
 
   // Video yang diseret ke koleksi di menu kiri dimasukkan ke koleksi itu.
   onDrop(async (video, target) => {
@@ -43,7 +52,8 @@
   let ready = $state(false);
   let failed = $state<string | null>(null);
 
-  const routes = ["gallery", "downloads", "collections", "settings"] as const;
+  const routes = ["gallery", "downloads", "subscriptions", "collections", "storage", "settings"] as const;
+  const transfers = $derived(Object.values(store.transfers));
 
   function syncFromHash() {
     const hash = location.hash.slice(1) as (typeof routes)[number];
@@ -59,6 +69,7 @@
     try {
       await initApi();
       await store.init();
+      initParty();
       syncFromHash();
       window.addEventListener("hashchange", syncFromHash);
       ready = true;
@@ -86,8 +97,12 @@
             <GalleryPage />
           {:else if store.route === "downloads"}
             <DownloadPage />
+          {:else if store.route === "subscriptions"}
+            <SubscriptionsPage />
           {:else if store.route === "collections"}
             <CollectionsPage />
+          {:else if store.route === "storage"}
+            <StoragePage />
           {:else}
             <SettingsPage />
           {/if}
@@ -125,6 +140,48 @@
   {/if}
   {#if store.inspecting}
     <InspectDialog video={store.inspecting} onclose={() => (store.inspecting = null)} />
+  {/if}
+  {#if store.renaming}
+    <RenameDialog video={store.renaming} onclose={() => (store.renaming = null)} />
+  {/if}
+  {#if store.importPaths}
+    <ImportDialog paths={store.importPaths} onclose={() => (store.importPaths = null)} />
+  {/if}
+  {#if store.sharing}
+    <ShareDialog video={store.sharing} onclose={() => (store.sharing = null)} />
+  {/if}
+  {#if store.partyPicker}
+    <PartyDialog onclose={() => (store.partyPicker = false)} />
+  {/if}
+  {#if store.fileDragOver}
+    <!-- Berkas diseret dari Finder/Explorer -->
+    <div class="pointer-events-none fixed inset-3 z-[110] grid place-items-center rounded-3xl border-2 border-dashed border-accent bg-black/50 backdrop-blur-sm">
+      <div class="text-center text-white">
+        <FileInput class="mx-auto size-10" />
+        <p class="mt-3 font-display text-lg font-semibold">Lepaskan untuk mengimpor ke galeri</p>
+        <p class="mt-1 text-sm text-white/70">Video dan audio dari komputer</p>
+      </div>
+    </div>
+  {/if}
+  {#if store.importProgress || transfers.length}
+    <div class="fixed bottom-5 right-5 z-[80] flex w-80 flex-col gap-2">
+      {#if store.importProgress}
+        {const p = $derived(store.importProgress)}
+        <div class="card p-3 shadow-card">
+          <p class="flex items-center gap-2 text-sm font-medium"><LoaderCircle class="size-4 animate-spin text-accent" /> Mengimpor {p.index}/{p.count}</p>
+          <p class="mt-1 truncate text-xs text-muted">{p.stage}{p.name ? ` · ${p.name}` : ""}</p>
+        </div>
+      {/if}
+      {#each transfers as t (t.offerId)}
+        <div class="card p-3 shadow-card">
+          <p class="truncate text-sm font-medium">Menerima: {t.title}</p>
+          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-fg/10">
+            <div class="h-full bg-accent transition-all" style="width: {t.total ? Math.min(100, (t.received / t.total) * 100) : 0}%"></div>
+          </div>
+          <p class="mt-1 text-xs text-muted tabular-nums">{formatBytes(t.received, 0)} / {formatBytes(t.total, 0)}</p>
+        </div>
+      {/each}
+    </div>
   {/if}
   <Toasts />
 {:else}

@@ -1,6 +1,19 @@
 // Lapisan tipis di atas `invoke`. Di luar Tauri (mis. `npm run dev` di browser)
 // otomatis memakai backend tiruan supaya UI tetap bisa dikembangkan & difoto.
 import type {
+  HostInfo,
+  ImportProgress,
+  ImportResult,
+  InviteNotice,
+  LanStatus,
+  OfferNotice,
+  PartyControl,
+  PartyState,
+  Peer,
+  StorageOverview,
+  Subscription,
+  SubscriptionItem,
+  TransferProgress,
   Collection,
   DownloadJob,
   EnqueueResult,
@@ -78,12 +91,59 @@ export interface Backend {
   onSubtitlesChanged(cb: () => void): Promise<Unlisten>;
   onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<Unlisten>;
   onToolsProgress(cb: (p: ToolsProgress) => void): Promise<Unlisten>;
+
+  // Ganti nama, impor, penyimpanan
+  renameVideo(id: string, title: string, renameFiles: boolean): Promise<Video>;
+  /** Pilih berkas video/audio dari komputer (null bila dibatalkan). */
+  pickMediaFiles(): Promise<string[] | null>;
+  importFiles(paths: string[], copy: boolean): Promise<ImportResult>;
+  storageOverview(): Promise<StorageOverview>;
+  deleteOrphanFiles(paths: string[]): Promise<number>;
+  onImportProgress(cb: (p: ImportProgress) => void): Promise<Unlisten>;
+  /** Berkas yang diseret dari Finder/Explorer ke jendela aplikasi. */
+  onFileDrop(cb: (e: { kind: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten>;
+
+  // Langganan
+  listSubscriptions(): Promise<Subscription[]>;
+  addSubscription(url: string, quality: string, autoDownload: boolean, backfill: number): Promise<Subscription>;
+  updateSubscription(id: number, quality: string, autoDownload: boolean): Promise<void>;
+  deleteSubscription(id: number): Promise<void>;
+  checkSubscriptions(id?: number): Promise<number>;
+  subscriptionItems(id: number): Promise<SubscriptionItem[]>;
+  downloadSubscriptionItem(id: number, videoId: string): Promise<void>;
+  skipSubscriptionItem(id: number, videoId: string): Promise<void>;
+  onSubscriptionsChanged(cb: () => void): Promise<Unlisten>;
+
+  // Jaringan lokal
+  lanStatus(): Promise<LanStatus>;
+  lanShare(peerId: string, videoId: string): Promise<void>;
+  lanAcceptOffer(offerId: string): Promise<void>;
+  lanDeclineOffer(offerId: string): Promise<void>;
+  partyStart(videoId: string, peerIds: string[], position: number, paused: boolean): Promise<HostInfo>;
+  partyUpdate(videoId: string, position: number, paused: boolean, rate: number): Promise<void>;
+  partyEnd(): Promise<void>;
+  partyJoin(partyId: string): Promise<void>;
+  partyPoll(): Promise<PartyState | null>;
+  partyControl(action: "play" | "pause" | "seek", position: number): Promise<void>;
+  partyLeave(): Promise<void>;
+  onPeers(cb: (peers: Peer[]) => void): Promise<Unlisten>;
+  onOffer(cb: (o: OfferNotice) => void): Promise<Unlisten>;
+  onTransfer(cb: (t: TransferProgress) => void): Promise<Unlisten>;
+  onPartyInvite(cb: (i: InviteNotice) => void): Promise<Unlisten>;
+  onPartyControl(cb: (c: PartyControl) => void): Promise<Unlisten>;
+  onPartyMembers(cb: (names: string[]) => void): Promise<Unlisten>;
 }
+
+export const MEDIA_EXTENSIONS = [
+  "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "3gp", "ogv",
+  "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma",
+];
 
 async function createTauriBackend(): Promise<Backend> {
   const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
   const dialog = await import("@tauri-apps/plugin-dialog");
 
   return {
@@ -133,13 +193,65 @@ async function createTauriBackend(): Promise<Backend> {
     },
     setFullscreen: (on) => getCurrentWindow().setFullscreen(on),
     isFullscreen: () => getCurrentWindow().isFullscreen(),
-    fileSrc: (path) => (path ? convertFileSrc(path) : undefined),
+    // Alamat http:// dipakai saat nonton bareng memutar langsung dari perangkat lain.
+    fileSrc: (path) => (path ? (path.startsWith("http://") ? path : convertFileSrc(path)) : undefined),
     onJob: (cb) => listen<DownloadJob>("download://job", (e) => cb(e.payload)),
     onJobsRemoved: (cb) => listen<string[]>("download://removed", (e) => cb(e.payload)),
     onLibraryChanged: (cb) => listen("library://changed", () => cb()),
     onSubtitlesChanged: (cb) => listen("subtitles://changed", () => cb()),
     onUpdateProgress: (cb) => listen<UpdateProgress>("update://progress", (e) => cb(e.payload)),
     onToolsProgress: (cb) => listen<ToolsProgress>("tools://progress", (e) => cb(e.payload)),
+
+    renameVideo: (id, title, renameFiles) => invoke("rename_video", { id, title, renameFiles }),
+    pickMediaFiles: async () => {
+      const res = await dialog.open({
+        multiple: true,
+        title: "Pilih video atau audio",
+        filters: [{ name: "Video dan audio", extensions: MEDIA_EXTENSIONS }],
+      });
+      if (!res) return null;
+      return Array.isArray(res) ? res : [res];
+    },
+    importFiles: (paths, copy) => invoke("import_files", { paths, copy }),
+    storageOverview: () => invoke("storage_overview"),
+    deleteOrphanFiles: (paths) => invoke("delete_orphan_files", { paths }),
+    onImportProgress: (cb) => listen<ImportProgress>("import://progress", (e) => cb(e.payload)),
+    onFileDrop: (cb) =>
+      getCurrentWebview().onDragDropEvent((e) => {
+        const p = e.payload;
+        if (p.type === "over") return;
+        if (p.type === "enter") cb({ kind: "over", paths: p.paths });
+        else if (p.type === "drop") cb({ kind: "drop", paths: p.paths });
+        else cb({ kind: "leave", paths: [] });
+      }),
+
+    listSubscriptions: () => invoke("list_subscriptions"),
+    addSubscription: (url, quality, autoDownload, backfill) => invoke("add_subscription", { url, quality, autoDownload, backfill }),
+    updateSubscription: (id, quality, autoDownload) => invoke("update_subscription", { id, quality, autoDownload }),
+    deleteSubscription: (id) => invoke("delete_subscription", { id }),
+    checkSubscriptions: (id) => invoke("check_subscriptions", { id: id ?? null }),
+    subscriptionItems: (id) => invoke("subscription_items", { id }),
+    downloadSubscriptionItem: (id, videoId) => invoke("download_subscription_item", { id, videoId }),
+    skipSubscriptionItem: (id, videoId) => invoke("skip_subscription_item", { id, videoId }),
+    onSubscriptionsChanged: (cb) => listen("subscriptions://changed", () => cb()),
+
+    lanStatus: () => invoke("lan_status"),
+    lanShare: (peerId, videoId) => invoke("lan_share", { peerId, videoId }),
+    lanAcceptOffer: (offerId) => invoke("lan_accept_offer", { offerId }),
+    lanDeclineOffer: (offerId) => invoke("lan_decline_offer", { offerId }),
+    partyStart: (videoId, peerIds, position, paused) => invoke("party_start", { videoId, peerIds, position, paused }),
+    partyUpdate: (videoId, position, paused, rate) => invoke("party_update", { videoId, position, paused, rate }),
+    partyEnd: () => invoke("party_end"),
+    partyJoin: (partyId) => invoke("party_join", { partyId }),
+    partyPoll: () => invoke("party_poll"),
+    partyControl: (action, position) => invoke("party_control", { action, position }),
+    partyLeave: () => invoke("party_leave"),
+    onPeers: (cb) => listen<Peer[]>("lan://peers", (e) => cb(e.payload)),
+    onOffer: (cb) => listen<OfferNotice>("lan://offer", (e) => cb(e.payload)),
+    onTransfer: (cb) => listen<TransferProgress>("lan://transfer", (e) => cb(e.payload)),
+    onPartyInvite: (cb) => listen<InviteNotice>("lan://party-invite", (e) => cb(e.payload)),
+    onPartyControl: (cb) => listen<PartyControl>("lan://party-control", (e) => cb(e.payload)),
+    onPartyMembers: (cb) => listen<string[]>("lan://party-members", (e) => cb(e.payload)),
   };
 }
 

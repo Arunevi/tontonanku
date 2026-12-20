@@ -46,6 +46,8 @@ export interface Video {
   files: VideoFile[];
   /** Resolusi yang tersedia di sumber (kosong bila belum diketahui). */
   availableHeights: number[];
+  /** Hanya di sisi aplikasi: video diputar langsung dari perangkat lain (nonton bareng). */
+  remote?: boolean;
 }
 
 export interface Collection {
@@ -120,6 +122,9 @@ export interface Settings {
   maxParallel: number;
   theme: Theme;
   autoplayNext: boolean;
+  /** Nonton bareng dan kirim video di jaringan lokal. */
+  lanEnabled: boolean;
+  deviceName: string;
 }
 
 export interface ToolInfo {
@@ -231,4 +236,164 @@ export interface ToolsProgress {
   stage: string;
   done: boolean;
   error: string | null;
+}
+
+// ---------- Impor & penyimpanan ----------
+
+export interface ImportProgress {
+  index: number;
+  count: number;
+  name: string;
+  stage: string;
+}
+
+export interface ImportResult {
+  added: string[];
+  skipped: string[];
+}
+
+export interface StorageFile {
+  label: string;
+  path: string;
+  size: number;
+  exists: boolean;
+}
+
+export interface StorageVideo {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnailPath: string | null;
+  duration: number;
+  downloadedAt: number;
+  lastPlayedAt: number | null;
+  watched: number;
+  favorite: boolean;
+  /** Berkas impor yang tetap di tempat aslinya. */
+  external: boolean;
+  files: StorageFile[];
+  extrasSize: number;
+  totalSize: number;
+}
+
+export interface OrphanFile {
+  path: string;
+  name: string;
+  size: number;
+  modified: number | null;
+  partial: boolean;
+}
+
+export interface StorageOverview {
+  downloadDir: string;
+  diskTotal: number | null;
+  diskFree: number | null;
+  librarySize: number;
+  videos: StorageVideo[];
+  orphans: OrphanFile[];
+  orphansSize: number;
+}
+
+// ---------- Langganan ----------
+
+export interface Subscription {
+  id: number;
+  url: string;
+  title: string;
+  kind: "channel" | "playlist";
+  quality: Quality;
+  autoDownload: boolean;
+  createdAt: number;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  newCount: number;
+  itemCount: number;
+}
+
+export interface SubscriptionItem {
+  subscriptionId: number;
+  videoId: string;
+  title: string;
+  url: string;
+  duration: number | null;
+  status: "seen" | "new" | "queued" | "skipped";
+  firstSeenAt: number;
+  downloaded: boolean;
+}
+
+// ---------- Jaringan lokal ----------
+
+export interface Peer {
+  id: string;
+  name: string;
+  ip: string;
+  port: number;
+  os: string;
+}
+
+export interface LanStatus {
+  running: boolean;
+  deviceName: string;
+  port: number;
+  peers: Peer[];
+}
+
+export interface OfferNotice {
+  offerId: string;
+  fromName: string;
+  title: string;
+  size: number;
+  duration: number;
+  already: boolean;
+}
+
+export interface TransferProgress {
+  offerId: string;
+  title: string;
+  received: number;
+  total: number;
+  done: boolean;
+  error: string | null;
+  videoId: string | null;
+}
+
+export interface InviteNotice {
+  partyId: string;
+  hostName: string;
+  title: string;
+}
+
+export interface PartyVideo {
+  id: string;
+  title: string;
+  channel: string;
+  duration: number;
+  audioOnly: boolean;
+  hasThumb: boolean;
+}
+
+export interface PartyState {
+  partyId: string;
+  hostName: string;
+  video: PartyVideo;
+  position: number;
+  paused: boolean;
+  rate: number;
+  members: string[];
+  streamUrl: string | null;
+  thumbUrl: string | null;
+  hasLocal: boolean;
+}
+
+export interface PartyControl {
+  fromId: string;
+  fromName: string;
+  action: "play" | "pause" | "seek";
+  position: number;
+}
+
+export interface HostInfo {
+  partyId: string;
+  members: string[];
+  failed: string[];
 }

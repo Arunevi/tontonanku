@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, ListVideo, Play, Search, Tv, X } from "@lucide/svelte";
+  import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Tv, X } from "@lucide/svelte";
   import { childrenOf, descendantIds, pathOf } from "../collections";
   import Modal from "../components/Modal.svelte";
   import { api } from "../api";
@@ -323,6 +323,9 @@
       <kbd class="absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-line px-1.5 text-[11px] text-muted">/</kbd>
     {/if}
   </div>
+  <button class="btn-soft shrink-0" onclick={() => store.pickAndImport()} title="Impor video atau audio dari komputer (bisa juga diseret ke jendela)">
+    <FileInput class="size-4" /> Impor
+  </button>
 </header>
 
 <div class="mt-6 flex flex-wrap items-center gap-2">

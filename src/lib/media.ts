@@ -34,6 +34,11 @@ function parkingLot(): HTMLDivElement {
   return parking;
 }
 
+/** Elemen video bersama (dibuat bila belum ada). Dipakai juga oleh sinkronisasi nonton bareng. */
+export function sharedVideo(): HTMLVideoElement {
+  return ensure();
+}
+
 /** Ambil elemen video bersama. Pemilik sebelumnya diberi tahu lebih dulu. */
 export function claimVideo(next: MediaOwner): HTMLVideoElement {
   if (owner && owner !== next) owner.release();

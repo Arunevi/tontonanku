@@ -5,8 +5,11 @@
     CircleCheck,
     Clapperboard,
     Download,
+    HardDrive,
     Heart,
     Library,
+    Rss,
+    Users,
     LoaderCircle,
     Moon,
     RefreshCw,
@@ -21,7 +24,9 @@
   const nav: { route: Route; label: string; icon: typeof Library }[] = [
     { route: "gallery", label: "Galeri", icon: Library },
     { route: "downloads", label: "Unduh", icon: Download },
+    { route: "subscriptions", label: "Langganan", icon: Rss },
     { route: "collections", label: "Koleksi", icon: Clapperboard },
+    { route: "storage", label: "Penyimpanan", icon: HardDrive },
   ];
 
   function go(route: Route) {
@@ -80,7 +85,7 @@
 
 <aside class="relative flex w-60 shrink-0 flex-col border-r border-line bg-surface/60 backdrop-blur-xl">
   <div data-tauri-drag-region class="h-10 shrink-0"></div>
-  <div class="flex items-center gap-3 px-6 pb-8" data-tauri-drag-region>
+  <div class="flex items-center gap-3 px-6 pb-6" data-tauri-drag-region>
     <img src="/logo.svg" alt="" class="size-9 rounded-xl shadow-[0_8px_24px_-8px_var(--accent)]" />
     <div class="leading-tight">
       <p class="font-display text-[17px] font-bold tracking-tight">TontonanKu</p>
@@ -92,7 +97,7 @@
     {#each nav as item (item.route)}
       {const active = $derived(store.route === item.route && !(item.route === "gallery" && favActive))}
       <button
-        class="group relative flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
+        class="group relative flex h-10 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
           {active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
         onclick={() => go(item.route)}
       >
@@ -105,11 +110,15 @@
           <span class="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-white">
             {store.activeDownloads}
           </span>
+        {:else if item.route === "subscriptions" && store.subscriptionNew > 0}
+          <span class="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-fg/10 px-1.5 text-[11px] font-semibold text-fg" title="Video baru">
+            {store.subscriptionNew}
+          </span>
         {/if}
       </button>
       {#if item.route === "gallery"}
         <button
-          class="flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
+          class="flex h-10 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
             {favActive ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
           onclick={showFavorites}
         >
@@ -121,7 +130,7 @@
   </nav>
 
   {#if store.collections.length}
-    <p class="mt-8 px-6 text-[11px] font-semibold uppercase tracking-wider text-muted/70">Koleksimu</p>
+    <p class="mt-6 px-6 text-[11px] font-semibold uppercase tracking-wider text-muted/70">Koleksimu</p>
     <div class="mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-2">
       {#each tree as row (row.collection.id)}
         {const c = $derived(row.collection)}
@@ -156,6 +165,17 @@
   {/if}
 
   <div class="mt-auto shrink-0 p-4">
+    {#if store.party}
+      <button
+        class="mb-3 flex w-full items-center gap-2 rounded-xl bg-accent-soft px-3 py-2 text-left text-xs font-medium text-accent"
+        onclick={() => (store.partyPicker = true)}
+      >
+        <Users class="size-4 shrink-0" />
+        <span class="truncate">
+          {store.party.role === "host" ? `Nonton bareng · ${store.party.members.length} ikut` : `Bersama ${store.party.hostName}`}
+        </span>
+      </button>
+    {/if}
     {#if store.player?.mode === "dock"}
       <!-- Tempat pemutar yang disimpan di menu (pemutarnya sendiri diposisikan di atas ruang ini). -->
       <div

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { EllipsisVertical, FolderPlus, Heart, Info, Music, Play, Trash2 } from "@lucide/svelte";
+  import { EllipsisVertical, FolderPlus, Heart, Info, ListEnd, ListStart, Music, Pencil, Play, Send, Trash2 } from "@lucide/svelte";
+  import { store } from "../store.svelte";
   import { api } from "../api";
   import { formatBytes, formatDuration, formatRelative, resolutionLabel } from "../format";
   import type { Video } from "../types";
@@ -164,7 +165,36 @@
         <EllipsisVertical class="size-4" />
       </button>
       {#if menuOpen}
-        <div class="absolute right-0 top-9 z-30 w-52 overflow-hidden rounded-xl border border-line bg-elevated p-1 shadow-card animate-fade-up">
+        <div class="absolute right-0 top-9 z-30 w-56 overflow-hidden rounded-xl border border-line bg-elevated p-1 shadow-card animate-fade-up">
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
+            onclick={() => {
+              menuOpen = false;
+              store.playNextInQueue(video);
+            }}><ListStart class="size-4 text-muted" /> Putar berikutnya</button
+          >
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
+            onclick={() => {
+              menuOpen = false;
+              store.addToQueue(video);
+            }}><ListEnd class="size-4 text-muted" /> Tambah ke antrean</button
+          >
+          <div class="my-1 h-px bg-line"></div>
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
+            onclick={() => {
+              menuOpen = false;
+              store.renaming = video;
+            }}><Pencil class="size-4 text-muted" /> Ganti nama</button
+          >
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
+            onclick={() => {
+              menuOpen = false;
+              store.sharing = video;
+            }}><Send class="size-4 text-muted" /> Kirim ke perangkat lain</button
+          >
           <button
             class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
             onclick={() => {

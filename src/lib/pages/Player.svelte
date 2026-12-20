@@ -3,6 +3,11 @@
     ArrowLeft,
     Captions,
     Check,
+    ChevronDown,
+    ChevronUp,
+    ListVideo,
+    Send,
+    Users,
     Download,
     Heart,
     Info,
@@ -43,6 +48,9 @@
   const watchList = $derived(queue.length > 1 ? queue : library);
   /** Video berikutnya; dengan "ulangi semua", setelah yang terakhir kembali ke yang pertama. */
   const nextVideo = $derived.by(() => {
+    // Antrean buatan pengguna didahulukan.
+    const queued = store.upNext.find((v) => v.id !== video.id);
+    if (queued) return queued;
     const i = watchList.findIndex((v) => v.id === video.id);
     if (i >= 0 && i < watchList.length - 1) return watchList[i + 1];
     if (store.repeatAll && watchList.length > 1) return watchList[0];
@@ -413,9 +421,13 @@
 
   function playNext() {
     if (!nextVideo) return;
+    // Anggota nonton bareng mengikuti video tuan rumah.
+    if (store.party?.role === "member") return;
     clearInterval(countdownTimer);
     savePosition();
-    store.player = { video: nextVideo, queue: watchList, mode: store.player?.mode ?? "watch" };
+    const target = nextVideo;
+    store.removeFromQueue(target.id);
+    store.player = { video: target, queue: watchList, mode: store.player?.mode ?? "watch" };
   }
 
   function onEnded() {
@@ -467,6 +479,19 @@
     poke();
     switch (e.key) {
       case " ":
+        // Ketuk = putar/jeda. Tahan = kecepatan 2x selama ditahan (seperti YouTube).
+        e.preventDefault();
+        if (e.repeat || spaceTimer || fastHold) break;
+        spaceTimer = setTimeout(() => {
+          spaceTimer = undefined;
+          if (!el) return;
+          // Video sedang dijeda: tahan spasi cukup memutarnya.
+          if (el.paused) return toggle();
+          fastHold = true;
+          rateBeforeHold = el.playbackRate || 1;
+          el.playbackRate = 2;
+        }, 350);
+        break;
       case "k":
         e.preventDefault();
         toggle();
@@ -512,12 +537,41 @@
         break;
       case "i":
       case "I":
-        store.inspecting = video;
+        if (!video.remote) store.inspecting = video;
         break;
       case "Escape":
         if (menu) menu = null;
         else back();
         break;
+    }
+  }
+
+  let spaceTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Spasi sedang ditahan: video berputar 2x. */
+  let fastHold = $state(false);
+  let rateBeforeHold = 1;
+
+  function endFastHold() {
+    clearTimeout(spaceTimer);
+    spaceTimer = undefined;
+    if (fastHold) {
+      fastHold = false;
+      if (el) el.playbackRate = rateBeforeHold;
+    }
+  }
+
+  function onkeyup(e: KeyboardEvent) {
+    if (e.key !== " ") return;
+    if (spaceTimer) {
+      // Dilepas sebelum dianggap ditahan: ketukan biasa.
+      clearTimeout(spaceTimer);
+      spaceTimer = undefined;
+      if (!compact && !store.inspecting) toggle();
+      return;
+    }
+    if (fastHold) {
+      e.preventDefault();
+      endFastHold();
     }
   }
 
@@ -756,6 +810,7 @@
   });
 
   onMount(() => {
+    if (store.upNext.some((v) => v.id === video.id)) store.removeFromQueue(video.id);
     saveTimer = setInterval(() => !paused && savePosition(), 5000);
     poke();
     api.isFullscreen().then((f) => (fullscreen = f)).catch(() => {});
@@ -778,6 +833,7 @@
     clearInterval(saveTimer);
     clearInterval(countdownTimer);
     clearTimeout(hideTimer);
+    clearTimeout(spaceTimer);
     // Video berikutnya sudah mengambil alih elemen bersama: jangan sentuh medianya.
     if (!ownsVideo(me)) return;
     savePosition();
@@ -797,7 +853,7 @@
   const progress = $derived(duration ? (current / duration) * 100 : 0);
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} {onkeyup} onblur={endFastHold} />
 
 <div
   class={watch
@@ -920,6 +976,12 @@
           {:else}<Volume2 class="size-9" />{/if}
           {#if flash.text}<span class="text-xs font-semibold">{flash.text}</span>{/if}
         </div>
+      </div>
+    {/if}
+
+    {#if fastHold}
+      <div class="pointer-events-none absolute left-1/2 top-5 z-10 -translate-x-1/2 rounded-full bg-black/65 px-3.5 py-1.5 text-sm font-semibold text-white backdrop-blur" transition:fade={{ duration: 120 }}>
+        Kecepatan 2x
       </div>
     {/if}
 
@@ -1226,7 +1288,7 @@
       </div>
       {#if !watch}
         <p class="mt-2 text-center text-[11px] text-white/40">
-        Spasi putar/jeda · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc keluar dari layar penuh
+        Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc keluar dari layar penuh
       </p>
       {/if}
     </div>
@@ -1278,13 +1340,28 @@
           <div class="mt-3 flex flex-wrap items-center gap-3">
             <p class="text-sm text-muted">{video.channel}{uploaded ? ` · ${uploaded}` : ""}</p>
             <div class="ml-auto flex gap-2">
-              <button class="btn-soft h-9 {video.favorite ? 'text-accent' : ''}" onclick={() => store.toggleFavorite(video)}>
-                <Heart class="size-4 {video.favorite ? 'fill-current' : ''}" />
-                {video.favorite ? "Favorit" : "Tambah favorit"}
-              </button>
-              <button class="btn-soft h-9" onclick={() => (store.inspecting = video)} title="Detail berkas (I)">
-                <Info class="size-4" /> Detail berkas
-              </button>
+              {#if store.party}
+                <button class="btn-soft h-9 text-accent" onclick={() => (store.partyPicker = true)} title="Nonton bareng">
+                  <Users class="size-4" />
+                  {store.party.role === "host" ? `Nonton bareng · ${store.party.members.length} ikut` : `Bersama ${store.party.hostName}`}
+                </button>
+              {:else if !video.remote}
+                <button class="btn-soft h-9" onclick={() => (store.partyPicker = true)} title="Nonton bareng dengan perangkat lain di jaringan yang sama">
+                  <Users class="size-4" /> Nonton bareng
+                </button>
+              {/if}
+              {#if !video.remote}
+                <button class="btn-soft h-9" onclick={() => (store.sharing = video)} title="Kirim ke perangkat lain di jaringan yang sama">
+                  <Send class="size-4" /> Kirim
+                </button>
+                <button class="btn-soft h-9 {video.favorite ? 'text-accent' : ''}" onclick={() => store.toggleFavorite(video)}>
+                  <Heart class="size-4 {video.favorite ? 'fill-current' : ''}" />
+                  {video.favorite ? "Favorit" : "Tambah favorit"}
+                </button>
+                <button class="btn-soft h-9" onclick={() => (store.inspecting = video)} title="Detail berkas (I)">
+                  <Info class="size-4" /> Detail berkas
+                </button>
+              {/if}
             </div>
           </div>
           {#if video.description}
@@ -1296,7 +1373,7 @@
             </div>
           {/if}
           <p class="mt-4 text-[11px] text-muted/70">
-            Spasi putar/jeda · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc kembali
+            Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc kembali
           </p>
         </div>
       {/if}
@@ -1304,6 +1381,34 @@
 
     {#if watch}
       <aside class="min-w-0">
+        {#if store.upNext.length}
+          <div class="card mb-5 p-3">
+            <div class="mb-2 flex items-center gap-2">
+              <ListVideo class="size-4 text-accent" />
+              <p class="text-xs font-semibold uppercase tracking-wider text-muted">Antrean putar · {store.upNext.length}</p>
+              <button class="ml-auto text-xs font-semibold text-muted hover:text-fg" onclick={() => store.clearQueue()}>Kosongkan</button>
+            </div>
+            <div class="flex flex-col gap-1">
+              {#each store.upNext as q, i (q.id)}
+                {const qThumb = $derived(api.fileSrc(q.thumbnailPath))}
+                <div class="group/q flex items-center gap-2 rounded-lg p-1 hover:bg-fg/5">
+                  <span class="w-4 shrink-0 text-center text-[11px] tabular-nums text-muted">{i + 1}</span>
+                  <button class="flex min-w-0 flex-1 items-center gap-2 text-left" onclick={() => store.play(q, watchList)} title="Putar sekarang">
+                    <div class="aspect-video w-20 shrink-0 overflow-hidden rounded-md bg-fg/5">
+                      {#if qThumb}<img src={qThumb} alt="" class="size-full object-cover" loading="lazy" />{/if}
+                    </div>
+                    <span class="line-clamp-2 text-[12px] font-medium leading-snug">{q.title}</span>
+                  </button>
+                  <div class="flex shrink-0 flex-col opacity-0 transition-opacity group-hover/q:opacity-100">
+                    <button class="icon-btn size-6" onclick={() => store.moveInQueue(q.id, -1)} disabled={i === 0} aria-label="Naikkan"><ChevronUp class="size-3.5" /></button>
+                    <button class="icon-btn size-6" onclick={() => store.moveInQueue(q.id, 1)} disabled={i === store.upNext.length - 1} aria-label="Turunkan"><ChevronDown class="size-3.5" /></button>
+                  </div>
+                  <button class="icon-btn size-7 shrink-0 opacity-0 transition-opacity group-hover/q:opacity-100" onclick={() => store.removeFromQueue(q.id)} aria-label="Hapus dari antrean"><X class="size-3.5" /></button>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
         <p class="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">{queue.length > 1 ? "Berikutnya di daftar" : "Video lain"}</p>
         {#if others.length === 0}
           <p class="text-sm text-muted">Belum ada video lain.</p>

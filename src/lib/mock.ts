@@ -110,6 +110,8 @@ let settings: Settings = {
   maxParallel: 2,
   theme: "dark",
   autoplayNext: true,
+  lanEnabled: false,
+  deviceName: "MacBook Kamu",
 };
 
 const jobListeners = new Set<(j: DownloadJob) => void>();
@@ -427,5 +429,93 @@ export function createMockBackend(): Backend {
     onSubtitlesChanged: async (cb) => (subListeners.add(cb), () => subListeners.delete(cb)),
     onUpdateProgress: async () => () => {},
     onToolsProgress: async () => () => {},
+
+    async renameVideo(id, title) {
+      const v = videos.find((x) => x.id === id);
+      if (!v) throw { kind: "not_found", message: "Video tidak ditemukan" };
+      v.title = title;
+      libListeners.forEach((cb) => cb());
+      return { ...v };
+    },
+    pickMediaFiles: async () => null,
+    importFiles: async () => ({ added: [], skipped: [] }),
+    async storageOverview() {
+      await delay(250);
+      const list = videos.map((v) => ({
+        id: v.id,
+        title: v.title,
+        channel: v.channel,
+        thumbnailPath: v.thumbnailPath,
+        duration: v.duration,
+        downloadedAt: v.downloadedAt,
+        lastPlayedAt: v.lastPlayedAt,
+        watched: v.duration ? v.lastPosition / v.duration : 0,
+        favorite: v.favorite,
+        external: false,
+        files: v.files.map((f) => ({ label: f.label, path: v.filePath, size: f.filesize, exists: true })),
+        extrasSize: 120_000,
+        totalSize: v.files.reduce((s, f) => s + f.filesize, 0) + 120_000,
+      }));
+      list.sort((a, b) => b.totalSize - a.totalSize);
+      const librarySize = list.reduce((s, v) => s + v.totalSize, 0);
+      return {
+        downloadDir: "/Users/kamu/Movies/TontonanKu",
+        diskTotal: 500e9,
+        diskFree: 128e9,
+        librarySize,
+        videos: list,
+        orphans: [
+          { path: "/Users/kamu/Movies/TontonanKu/Kode Santai/Belajar Rust [abc].f137.mp4.part", name: "Belajar Rust [abc].f137.mp4.part", size: 412_000_000, modified: now - DAY, partial: true },
+        ],
+        orphansSize: 412_000_000,
+      };
+    },
+    deleteOrphanFiles: async () => 0,
+    onImportProgress: async () => () => {},
+    onFileDrop: async () => () => {},
+
+    listSubscriptions: async () => [
+      { id: 1, url: "https://www.youtube.com/@kodesantai/videos", title: "Kode Santai", kind: "channel", quality: "1080p", autoDownload: true, createdAt: now - 9 * DAY, lastCheckedAt: now - 3600000, lastError: null, newCount: 0, itemCount: 30 },
+      { id: 2, url: "https://www.youtube.com/playlist?list=PLmock", title: "Resep Harian", kind: "playlist", quality: "720p", autoDownload: false, createdAt: now - 4 * DAY, lastCheckedAt: now - 7200000, lastError: null, newCount: 2, itemCount: 48 },
+    ],
+    addSubscription: async () => {
+      throw { kind: "other", message: "Langganan hanya bisa di aplikasi desktop." };
+    },
+    updateSubscription: async () => {},
+    deleteSubscription: async () => {},
+    checkSubscriptions: async () => (await delay(800), 0),
+    subscriptionItems: async (id) =>
+      id === 2
+        ? [
+            { subscriptionId: 2, videoId: "n1", title: "Sambal Matah Bali dalam 5 Menit", url: "https://youtu.be/n1", duration: 412, status: "new", firstSeenAt: now - 3600000, downloaded: false },
+            { subscriptionId: 2, videoId: "n2", title: "Nasi Goreng Kampung", url: "https://youtu.be/n2", duration: 615, status: "new", firstSeenAt: now - 7200000, downloaded: false },
+          ]
+        : [],
+    downloadSubscriptionItem: async () => {},
+    skipSubscriptionItem: async () => {},
+    onSubscriptionsChanged: async () => () => {},
+
+    lanStatus: async () => ({
+      running: settings.lanEnabled,
+      deviceName: settings.deviceName,
+      port: 47390,
+      peers: settings.lanEnabled ? [{ id: "p1", name: "Laptop Kantor", ip: "192.168.1.20", port: 47390, os: "windows" }] : [],
+    }),
+    lanShare: async () => (await delay(400), undefined),
+    lanAcceptOffer: async () => {},
+    lanDeclineOffer: async () => {},
+    partyStart: async () => ({ partyId: "mock", members: [], failed: [] }),
+    partyUpdate: async () => {},
+    partyEnd: async () => {},
+    partyJoin: async () => {},
+    partyPoll: async () => null,
+    partyControl: async () => {},
+    partyLeave: async () => {},
+    onPeers: async () => () => {},
+    onOffer: async () => () => {},
+    onTransfer: async () => () => {},
+    onPartyInvite: async () => () => {},
+    onPartyControl: async () => () => {},
+    onPartyMembers: async () => () => {},
   };
 }

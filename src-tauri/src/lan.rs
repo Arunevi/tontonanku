@@ -627,11 +627,14 @@ fn serve_file(req: tiny_http::Request, path: &Path) {
             headers.push(
                 tiny_http::Header::from_bytes(&b"Content-Range"[..], format!("bytes {start}-{end}/{len}").as_bytes()).unwrap(),
             );
-            let resp = tiny_http::Response::new(tiny_http::StatusCode(206), headers, file.take(count), Some(count as usize), None);
+            // Tanpa "chunked": pemutar video butuh Content-Length yang pasti.
+            let resp = tiny_http::Response::new(tiny_http::StatusCode(206), headers, file.take(count), Some(count as usize), None)
+                .with_chunked_threshold(usize::MAX);
             let _ = req.respond(resp);
         }
         None => {
-            let resp = tiny_http::Response::new(tiny_http::StatusCode(200), headers, file, Some(len as usize), None);
+            let resp = tiny_http::Response::new(tiny_http::StatusCode(200), headers, file, Some(len as usize), None)
+                .with_chunked_threshold(usize::MAX);
             let _ = req.respond(resp);
         }
     }
@@ -1285,6 +1288,43 @@ mod tests {
         assert_eq!(h.current_position(), 10.0);
         h.paused = false;
         assert!(h.current_position() >= 11.9);
+    }
+
+    #[test]
+    fn serves_and_downloads_files_with_ranges() {
+        let dir = std::env::temp_dir().join(format!("ttk-lan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("video.mp4");
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let path = src.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests().take(3) {
+                serve_file(req, &path);
+            }
+        });
+        // Unduh utuh.
+        let dest = dir.join("copy.mp4");
+        let n = download(addr, "/x", &dest, |_| {}).unwrap();
+        assert_eq!(n as usize, data.len());
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        // Range: 206 dengan potongan yang tepat.
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"GET /x HTTP/1.1\r\nHost: x\r\nRange: bytes=100-199\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let (status, headers, mut rest) = read_head(&mut stream).unwrap();
+        stream.read_to_end(&mut rest).unwrap();
+        assert_eq!(status, 206);
+        assert_eq!(headers.get("content-range").map(String::as_str), Some("bytes 100-199/300000"));
+        assert_eq!(rest, data[100..200].to_vec());
+        // Permintaan JSON biasa lewat klien kecil.
+        let (status, body) = request(addr, "GET", "/x", None, Duration::from_secs(5)).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body.len(), data.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

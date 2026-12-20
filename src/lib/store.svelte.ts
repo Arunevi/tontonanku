@@ -2,7 +2,25 @@
 import { api } from "./api";
 import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
-import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgress, ToolsStatus, UpdateInfo, UpdateProgress, Video } from "./types";
+import type {
+  Collection,
+  DownloadJob,
+  ImportProgress,
+  InviteNotice,
+  OfferNotice,
+  Peer,
+  Settings,
+  SortBy,
+  SubtitleJob,
+  ToolsProgress,
+  ToolsStatus,
+  TransferProgress,
+  UpdateInfo,
+  UpdateProgress,
+  Video,
+} from "./types";
+import { formatBytes } from "./format";
+import { sharedVideo } from "./media";
 
 /**
  * - `watch`: halaman tonton (video + daftar video lain), menu kiri tetap terlihat.
@@ -11,7 +29,15 @@ import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgr
  */
 export type PlayerMode = "watch" | "full" | "dock";
 
-export type Route = "gallery" | "downloads" | "collections" | "settings";
+export type Route = "gallery" | "downloads" | "subscriptions" | "collections" | "storage" | "settings";
+
+/** Nonton bareng yang sedang diikuti: sebagai tuan rumah atau anggota. */
+export interface Party {
+  role: "host" | "member";
+  partyId: string;
+  hostName: string;
+  members: string[];
+}
 
 export interface Toast {
   id: number;
@@ -71,6 +97,26 @@ class AppStore {
   /** Dialog penyiapan alat ditutup pengguna (unduhan tetap jalan di latar). */
   toolsDialogHidden = $state(false);
   toasts = $state<Toast[]>([]);
+
+  /** Antrean putar buatan pengguna ("Putar berikutnya" / "Tambah ke antrean"). */
+  upNext = $state<Video[]>([]);
+  /** Video yang sedang diganti namanya. */
+  renaming = $state<Video | null>(null);
+  /** Berkas yang menunggu konfirmasi impor (salin atau biarkan di tempat). */
+  importPaths = $state<string[] | null>(null);
+  importProgress = $state<ImportProgress | null>(null);
+  /** Berkas sedang diseret dari Finder/Explorer ke jendela. */
+  fileDragOver = $state(false);
+  /** Video yang akan dikirim ke perangkat lain. */
+  sharing = $state<Video | null>(null);
+  /** Dialog undang nonton bareng terbuka. */
+  partyPicker = $state(false);
+  peers = $state<Peer[]>([]);
+  lanRunning = $state(false);
+  transfers = $state<Record<string, TransferProgress>>({});
+  party = $state<Party | null>(null);
+  /** Jumlah video baru di semua langganan (untuk lencana di menu). */
+  subscriptionNew = $state(0);
 
   activeDownloads = $derived(
     this.downloads.filter((j) => j.status === "running" || j.status === "processing" || j.status === "queued").length,
@@ -135,6 +181,245 @@ class AppStore {
     if (this.tools && !this.tools.ready) this.installTools();
     this.refreshSubtitleJobs();
     this.checkUpdateQuietly();
+    this.restoreUpNext();
+    await this.initLan();
+    await api.onImportProgress((p) => (this.importProgress = p.stage === "Selesai" ? null : p));
+    await api.onFileDrop((e) => {
+      if (e.kind === "over") this.fileDragOver = true;
+      else if (e.kind === "leave") this.fileDragOver = false;
+      else {
+        this.fileDragOver = false;
+        this.askImport(e.paths);
+      }
+    });
+    await api.onSubscriptionsChanged(() => this.refreshSubscriptionBadge());
+    this.refreshSubscriptionBadge();
+  }
+
+  async refreshSubscriptionBadge() {
+    try {
+      const subs = await api.listSubscriptions();
+      this.subscriptionNew = subs.reduce((n, s) => n + s.newCount, 0);
+    } catch {
+      /* abaikan */
+    }
+  }
+
+  // ---------- Impor ----------
+
+  /** Tampilkan dialog impor untuk berkas yang dipilih atau diseret. */
+  askImport(paths: string[]) {
+    const ok = paths.filter((p) => /\.[a-z0-9]+$/i.test(p));
+    if (!ok.length) return;
+    this.importPaths = ok;
+  }
+
+  async pickAndImport() {
+    try {
+      const paths = await api.pickMediaFiles();
+      if (paths?.length) this.askImport(paths);
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
+  async runImport(paths: string[], copy: boolean) {
+    this.importPaths = null;
+    this.importProgress = { index: 0, count: paths.length, name: "", stage: "Memulai" };
+    try {
+      const res = await api.importFiles(paths, copy);
+      this.importProgress = null;
+      if (res.added.length) {
+        this.toast({ tone: "success", title: `${res.added.length} berkas masuk galeri`, message: copy ? "Disalin ke folder TontonanKu." : "Berkas aslinya tetap di tempatnya." });
+      }
+      if (res.skipped.length) {
+        this.toast({ tone: "info", title: `${res.skipped.length} berkas dilewati`, message: res.skipped.slice(0, 4).join("\n") }, 10000);
+      }
+      this.bumpLibrary();
+    } catch (e) {
+      this.importProgress = null;
+      this.error(e, "Impor gagal");
+    }
+  }
+
+  // ---------- Antrean putar ----------
+
+  private saveUpNext() {
+    localStorage.setItem("ttk.upNext", JSON.stringify(this.upNext.map((v) => v.id)));
+  }
+
+  private async restoreUpNext() {
+    const ids = JSON.parse(localStorage.getItem("ttk.upNext") ?? "[]") as string[];
+    if (!ids.length) return;
+    try {
+      const all = await api.listVideos({});
+      const byId = new Map(all.map((v) => [v.id, v]));
+      this.upNext = ids.map((id) => byId.get(id)).filter((v): v is Video => !!v);
+    } catch {
+      /* abaikan */
+    }
+  }
+
+  /** Taruh di urutan pertama antrean. Bila belum ada yang diputar, langsung diputar. */
+  playNextInQueue(video: Video) {
+    if (!this.player) return this.play(video);
+    this.upNext = [video, ...this.upNext.filter((v) => v.id !== video.id)];
+    this.saveUpNext();
+    this.toast({ tone: "success", title: "Diputar berikutnya", message: video.title }, 2500);
+  }
+
+  addToQueue(video: Video) {
+    if (!this.player) return this.play(video);
+    if (this.upNext.some((v) => v.id === video.id)) {
+      this.toast({ tone: "info", title: "Sudah ada di antrean", message: video.title }, 2500);
+      return;
+    }
+    this.upNext = [...this.upNext, video];
+    this.saveUpNext();
+    this.toast({ tone: "success", title: "Ditambahkan ke antrean", message: `${video.title} · urutan ${this.upNext.length}` }, 2500);
+  }
+
+  removeFromQueue(id: string) {
+    this.upNext = this.upNext.filter((v) => v.id !== id);
+    this.saveUpNext();
+  }
+
+  moveInQueue(id: string, delta: number) {
+    const i = this.upNext.findIndex((v) => v.id === id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= this.upNext.length) return;
+    const next = [...this.upNext];
+    [next[i], next[j]] = [next[j], next[i]];
+    this.upNext = next;
+    this.saveUpNext();
+  }
+
+  clearQueue() {
+    this.upNext = [];
+    this.saveUpNext();
+  }
+
+  /** Ambil video pertama dari antrean (dipakai saat pindah ke video berikutnya). */
+  shiftQueue(): Video | null {
+    const [first, ...rest] = this.upNext;
+    if (!first) return null;
+    this.upNext = rest;
+    this.saveUpNext();
+    return first;
+  }
+
+  // ---------- Jaringan lokal ----------
+
+  private async initLan() {
+    try {
+      const s = await api.lanStatus();
+      this.lanRunning = s.running;
+      this.peers = s.peers;
+    } catch {
+      /* abaikan */
+    }
+    await api.onPeers((p) => (this.peers = p));
+    await api.onOffer((o) => this.onOffer(o));
+    await api.onTransfer((t) => this.onTransfer(t));
+    await api.onPartyInvite((i) => this.onInvite(i));
+    await api.onPartyMembers((names) => {
+      if (this.party?.role !== "host") return;
+      const joined = names.filter((n) => !this.party!.members.includes(n));
+      const left = this.party.members.filter((n) => !names.includes(n));
+      this.party.members = names;
+      for (const n of joined) this.toast({ tone: "info", title: `${n} ikut nonton bareng` }, 3000);
+      for (const n of left) this.toast({ tone: "info", title: `${n} keluar dari nonton bareng` }, 3000);
+    });
+  }
+
+  async refreshLan() {
+    try {
+      const s = await api.lanStatus();
+      this.lanRunning = s.running;
+      this.peers = s.peers;
+    } catch {
+      /* abaikan */
+    }
+  }
+
+  private onOffer(o: OfferNotice) {
+    const id = this.toast(
+      {
+        tone: "info",
+        title: `${o.fromName} mengirim video`,
+        message: `${o.title} · ${formatBytes(o.size, 0)}${o.already ? " · sudah ada di galerimu" : ""}`,
+        action: {
+          label: "Terima",
+          run: () => {
+            this.dismiss(id);
+            api.lanAcceptOffer(o.offerId).catch((e) => this.error(e, "Kiriman gagal diterima"));
+            this.transfers[o.offerId] = { offerId: o.offerId, title: o.title, received: 0, total: o.size, done: false, error: null, videoId: null };
+          },
+        },
+      },
+      0,
+    );
+  }
+
+  private onTransfer(t: TransferProgress) {
+    if (!t.done) {
+      this.transfers[t.offerId] = t;
+      return;
+    }
+    delete this.transfers[t.offerId];
+    if (t.error) this.toast({ tone: "error", title: "Kiriman gagal", message: `${t.title}: ${t.error}` }, 10000);
+    else {
+      this.toast({ tone: "success", title: "Kiriman diterima", message: t.title });
+      this.bumpLibrary();
+    }
+  }
+
+  private onInvite(i: InviteNotice) {
+    const id = this.toast(
+      {
+        tone: "info",
+        title: `${i.hostName} mengajak nonton bareng`,
+        message: i.title,
+        action: {
+          label: "Gabung",
+          run: async () => {
+            this.dismiss(id);
+            try {
+              await api.partyJoin(i.partyId);
+              this.party = { role: "member", partyId: i.partyId, hostName: i.hostName, members: [] };
+            } catch (e) {
+              this.error(e, "Tidak bisa bergabung");
+            }
+          },
+        },
+      },
+      60000,
+    );
+  }
+
+  async startParty(peerIds: string[]) {
+    const p = this.player;
+    if (!p) return;
+    try {
+      const el = sharedVideo();
+      const info = await api.partyStart(p.video.id, peerIds, el.currentTime || 0, el.paused);
+      if (!this.party) this.party = { role: "host", partyId: info.partyId, hostName: this.settings?.deviceName ?? "", members: info.members };
+      if (info.failed.length) {
+        this.toast({ tone: "error", title: "Sebagian perangkat tidak menjawab", message: info.failed.join(", ") }, 8000);
+      } else {
+        this.toast({ tone: "success", title: "Undangan terkirim", message: "Pemutaran akan serempak saat mereka bergabung." });
+      }
+    } catch (e) {
+      this.error(e, "Nonton bareng gagal dimulai");
+    }
+  }
+
+  async endParty() {
+    const p = this.party;
+    if (!p) return;
+    this.party = null;
+    if (p.role === "host") await api.partyEnd().catch(() => {});
+    else await api.partyLeave().catch(() => {});
   }
 
   /** Mengunduh alat yang belum ada (atau semuanya bila `force`). */
@@ -255,6 +540,11 @@ class AppStore {
   }
 
   play(video: Video, queue: Video[] = [], opts: { resume?: boolean } = {}) {
+    // Anggota nonton bareng mengikuti tuan rumah; memilih video lain berarti keluar.
+    if (this.party?.role === "member" && this.player?.video.id !== video.id) {
+      this.toast({ tone: "info", title: "Keluar dari nonton bareng", message: `Kamu memutar video lain.` }, 3000);
+      this.endParty();
+    }
     if (this.player && this.player.video.id === video.id) {
       this.player.mode = "watch";
       return;
@@ -283,6 +573,7 @@ class AppStore {
   }
 
   stopPlayer() {
+    if (this.party?.role === "member") this.endParty();
     this.player = null;
     this.libraryVersion++;
   }
