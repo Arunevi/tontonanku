@@ -367,8 +367,29 @@ fn announce_packet(inner: &Inner, bye: bool) -> Vec<u8> {
 fn broadcast(packet: &[u8]) {
     if let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) {
         let _ = sock.set_broadcast(true);
-        let _ = sock.send_to(packet, ("255.255.255.255", DISCOVERY_PORT));
+        for target in broadcast_targets() {
+            let _ = sock.send_to(packet, (target, DISCOVERY_PORT));
+        }
     }
+}
+
+/// Alamat siaran: 255.255.255.255, ditambah alamat siaran subnet dari jaringan utama
+/// (x.y.z.255). Di Windows dengan beberapa adaptor (mis. VPN atau mesin virtual),
+/// siaran 255.255.255.255 bisa keluar lewat adaptor yang salah.
+fn broadcast_targets() -> Vec<std::net::Ipv4Addr> {
+    let mut out = vec![std::net::Ipv4Addr::BROADCAST];
+    // Tidak ada paket yang dikirim: connect() pada UDP hanya memilih rute.
+    let local = UdpSocket::bind(("0.0.0.0", 0))
+        .and_then(|s| s.connect(("192.0.2.1", 9)).map(|_| s))
+        .and_then(|s| s.local_addr())
+        .ok();
+    if let Some(SocketAddr::V4(a)) = local {
+        let [x, y, z, _] = a.ip().octets();
+        if !a.ip().is_loopback() && !a.ip().is_unspecified() {
+            out.push(std::net::Ipv4Addr::new(x, y, z, 255));
+        }
+    }
+    out
 }
 
 fn peers_list(inner: &Inner) -> Vec<Peer> {
@@ -383,7 +404,9 @@ fn discovery(udp: UdpSocket, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::SeqCst) {
         if last_sent.elapsed() >= Duration::from_secs(3) {
             let packet = announce_packet(&lan(), false);
-            let _ = udp.send_to(&packet, ("255.255.255.255", DISCOVERY_PORT));
+            for target in broadcast_targets() {
+                let _ = udp.send_to(&packet, (target, DISCOVERY_PORT));
+            }
             last_sent = Instant::now();
         }
         let mut changed = false;
