@@ -60,6 +60,10 @@ export interface Backend {
   renameCollection(id: number, name: string): Promise<void>;
   deleteCollection(id: number): Promise<void>;
   setInCollection(collectionId: number, videoId: string, present: boolean): Promise<void>;
+  /** Simpan urutan manual galeri (boleh sebagian, mis. hasil filter Favorit). */
+  reorderVideos(ids: string[]): Promise<void>;
+  /** Simpan urutan manual sebuah koleksi. */
+  reorderCollection(collectionId: number, ids: string[]): Promise<void>;
   getSettings(): Promise<Settings>;
   updateSettings(settings: Settings): Promise<Settings>;
   toolInfo(): Promise<ToolInfo>;
@@ -115,6 +119,8 @@ async function createTauriBackend(): Promise<Backend> {
     moveCollection: (id, parentId) => invoke("move_collection", { id, parentId }),
     renameCollection: (id, name) => invoke("rename_collection", { id, name }),
     deleteCollection: (id) => invoke("delete_collection", { id }),
+    reorderVideos: (ids) => invoke("reorder_videos", { ids }),
+    reorderCollection: (collectionId, ids) => invoke("reorder_collection", { collectionId, ids }),
     setInCollection: (collectionId, videoId, present) =>
       invoke("set_in_collection", { collectionId, videoId, present }),
     getSettings: () => invoke("get_settings"),

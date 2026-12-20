@@ -1,6 +1,6 @@
 /** "best", tinggi tertentu ("1080p", "480p", …) atau "audio". */
 export type Quality = "best" | "audio" | `${number}p`;
-export type SortBy = "newest" | "title" | "duration" | "recently_played";
+export type SortBy = "newest" | "title" | "duration" | "recently_played" | "manual";
 export type Theme = "dark" | "light";
 
 export interface Subtitle {

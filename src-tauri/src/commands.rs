@@ -238,6 +238,16 @@ pub fn set_in_collection(
     state.db.set_in_collection(collection_id, &video_id, present)
 }
 
+#[tauri::command]
+pub fn reorder_videos(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<()> {
+    state.db.reorder_videos(&ids)
+}
+
+#[tauri::command]
+pub fn reorder_collection(state: State<'_, AppState>, collection_id: i64, ids: Vec<String>) -> AppResult<()> {
+    state.db.reorder_collection(collection_id, &ids)
+}
+
 // ---------- Pengaturan ----------
 
 #[tauri::command]

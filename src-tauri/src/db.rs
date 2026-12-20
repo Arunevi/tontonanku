@@ -98,6 +98,10 @@ CREATE INDEX IF NOT EXISTS idx_collections_parent ON collections(parent_id);
 "#, r#"
 -- Resolusi di atas 1080p (VP9) kini ikut ditawarkan: hitung ulang dari .info.json.
 UPDATE videos SET available_heights = NULL;
+"#, r#"
+-- Urutan manual (diatur dengan drag) untuk galeri dan tiap koleksi.
+ALTER TABLE videos ADD COLUMN position INTEGER;
+ALTER TABLE collection_items ADD COLUMN position INTEGER;
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +250,8 @@ pub enum SortBy {
     Title,
     Duration,
     RecentlyPlayed,
+    /// Urutan yang diatur pengguna dengan drag. Video tanpa posisi (baru) tampil paling atas.
+    Manual,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -590,10 +596,12 @@ impl Db {
         let mut conds: Vec<String> = Vec::new();
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
+        let mut collection_arg = None;
         if let Some(cid) = q.collection_id {
             // Koleksi induk menampilkan juga semua video di subkoleksinya.
             args.push(Box::new(cid));
             let n = args.len();
+            collection_arg = Some(n);
             conds.push(format!(
                 "v.id IN (WITH RECURSIVE sub(id) AS (SELECT ?{n} UNION SELECT c.id FROM collections c JOIN sub ON c.parent_id = sub.id)
                  SELECT video_id FROM collection_items WHERE collection_id IN (SELECT id FROM sub))"
@@ -615,11 +623,22 @@ impl Db {
             sql.push_str(" WHERE ");
             sql.push_str(&conds.join(" AND "));
         }
+        let manual = match collection_arg {
+            Some(n) => format!(
+                " ORDER BY {pos} IS NOT NULL, {pos}, v.downloaded_at DESC",
+                pos = format!(
+                    "(SELECT MIN(ci.position) FROM collection_items ci WHERE ci.video_id = v.id AND ci.collection_id IN
+                      (WITH RECURSIVE sub(id) AS (SELECT ?{n} UNION SELECT c.id FROM collections c JOIN sub ON c.parent_id = sub.id) SELECT id FROM sub))"
+                )
+            ),
+            None => " ORDER BY v.position IS NOT NULL, v.position, v.downloaded_at DESC".to_string(),
+        };
         sql.push_str(match q.sort {
             SortBy::Newest => " ORDER BY v.downloaded_at DESC",
             SortBy::Title => " ORDER BY v.title COLLATE NOCASE ASC",
             SortBy::Duration => " ORDER BY v.duration DESC",
             SortBy::RecentlyPlayed => " ORDER BY v.last_played_at IS NULL, v.last_played_at DESC",
+            SortBy::Manual => &manual,
         });
 
         self.with(|c| {
@@ -767,6 +786,51 @@ impl Db {
         })
     }
 
+    /// Menyimpan urutan manual galeri. `ids` boleh hanya sebagian (mis. hasil filter Favorit):
+    /// video itu disusun ulang di antara tempat yang mereka tempati, video lain tetap di tempatnya.
+    pub fn reorder_videos(&self, ids: &[String]) -> AppResult<()> {
+        let all = self.list_videos(&VideoQuery { sort: SortBy::Manual, ..Default::default() })?;
+        let order = merge_order(all.iter().map(|v| v.id.clone()).collect(), ids);
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            for (i, id) in order.iter().enumerate() {
+                tx.execute("UPDATE videos SET position = ?2 WHERE id = ?1", params![id, i as i64])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Menyimpan urutan manual koleksi (termasuk video dari subkoleksinya).
+    pub fn reorder_collection(&self, collection_id: i64, ids: &[String]) -> AppResult<()> {
+        let all = self.list_videos(&VideoQuery {
+            sort: SortBy::Manual,
+            collection_id: Some(collection_id),
+            ..Default::default()
+        })?;
+        let order = merge_order(all.iter().map(|v| v.id.clone()).collect(), ids);
+        let tree = self.with(|c| {
+            let mut stmt = c.prepare("SELECT id, parent_id FROM collections")?;
+            let parents = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)))?
+                .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+            Ok(subtree_of(collection_id, &parents))
+        })?;
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            for (i, id) in order.iter().enumerate() {
+                for cid in &tree {
+                    tx.execute(
+                        "UPDATE collection_items SET position = ?3 WHERE collection_id = ?1 AND video_id = ?2",
+                        params![cid, id, i as i64],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     pub fn set_in_collection(&self, collection_id: i64, video_id: &str, present: bool) -> AppResult<()> {
         self.with(|c| {
             if present {
@@ -784,6 +848,17 @@ impl Db {
             Ok(())
         })
     }
+}
+
+/// Menyusun ulang `subset` di antara posisi yang mereka tempati di `all`.
+/// ID di `subset` yang belum ada di `all` diabaikan.
+fn merge_order(all: Vec<String>, subset: &[String]) -> Vec<String> {
+    let wanted: std::collections::HashSet<&String> = subset.iter().collect();
+    let present: std::collections::HashSet<&String> = all.iter().collect();
+    let mut next = subset.iter().filter(|id| present.contains(id));
+    all.iter()
+        .map(|id| if wanted.contains(id) { next.next().cloned().unwrap_or_else(|| id.clone()) } else { id.clone() })
+        .collect()
 }
 
 /// ID koleksi beserta semua keturunannya.
@@ -862,6 +937,13 @@ mod tests {
     }
 
     #[test]
+    fn merges_partial_order() {
+        let all: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|s| s.to_string()).collect();
+        let subset: Vec<String> = ["d", "b"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(merge_order(all, &subset), vec!["a", "d", "c", "b", "e"]);
+    }
+
+    #[test]
     fn migrates_old_library_to_files() {
         let dir = std::env::temp_dir().join(format!("ttk-mig-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -883,6 +965,32 @@ mod tests {
         assert_eq!(v.files[0].label, "720p");
         assert_eq!(v.files[0].filesize, 99);
         assert!(v.available_heights.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manual_order() {
+        let dir = std::env::temp_dir().join(format!("ttk-order-{}", uuid::Uuid::new_v4()));
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        for id in ["a", "b", "c"] {
+            db.upsert_video(&sample(id, id, "K")).unwrap();
+        }
+        let ids = |q: &VideoQuery| db.list_videos(q).unwrap().into_iter().map(|v| v.id).collect::<Vec<_>>();
+        let manual = VideoQuery { sort: SortBy::Manual, ..Default::default() };
+        db.reorder_videos(&["c".into(), "a".into(), "b".into()]).unwrap();
+        assert_eq!(ids(&manual), vec!["c", "a", "b"]);
+        // Video baru (belum punya posisi) tampil paling atas.
+        db.upsert_video(&sample("d", "d", "K")).unwrap();
+        assert_eq!(ids(&manual), vec!["d", "c", "a", "b"]);
+
+        let parent = db.create_collection("Musik", None).unwrap();
+        let child = db.create_collection("Band", Some(parent)).unwrap();
+        db.set_in_collection(parent, "a", true).unwrap();
+        db.set_in_collection(child, "b", true).unwrap();
+        db.set_in_collection(parent, "c", true).unwrap();
+        let in_parent = VideoQuery { sort: SortBy::Manual, collection_id: Some(parent), ..Default::default() };
+        db.reorder_collection(parent, &["b".into(), "c".into(), "a".into()]).unwrap();
+        assert_eq!(ids(&in_parent), vec!["b", "c", "a"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

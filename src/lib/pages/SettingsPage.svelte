@@ -93,7 +93,7 @@
   </section>
 
   <section class="card divide-y divide-line">
-    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Tampilan & pemutar</h2>
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Tampilan</h2>
     <div class="flex items-center gap-6 px-6 py-5">
       {@render row("Tema", "Mode gelap cocok untuk menonton malam hari.")}
       <div class="flex gap-2">
@@ -104,18 +104,6 @@
           <Sun class="size-4" /> Terang
         </button>
       </div>
-    </div>
-    <div class="flex items-center gap-6 px-6 py-5">
-      {@render row("Putar berikutnya otomatis", "Lanjut ke video berikutnya setelah hitung mundur 5 detik.")}
-      <button
-        class="relative h-7 w-12 rounded-full transition-colors duration-200 {s.autoplayNext ? 'bg-accent' : 'bg-fg/15'}"
-        role="switch"
-        aria-checked={s.autoplayNext}
-        aria-label="Putar berikutnya otomatis"
-        onclick={() => store.saveSettings({ autoplayNext: !s.autoplayNext })}
-      >
-        <span class="absolute top-1 size-5 rounded-full bg-white shadow transition-all duration-200 ease-out-soft {s.autoplayNext ? 'left-6' : 'left-1'}"></span>
-      </button>
     </div>
   </section>
 

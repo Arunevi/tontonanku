@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { initApi } from "./lib/api";
+  import { api, initApi } from "./lib/api";
   import { store } from "./lib/store.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
@@ -12,6 +12,33 @@
   import InspectDialog from "./lib/components/InspectDialog.svelte";
   import Modal from "./lib/components/Modal.svelte";
   import ToolsSetup from "./lib/components/ToolsSetup.svelte";
+  import { drag, onDrop } from "./lib/drag.svelte";
+
+  // Video yang diseret ke koleksi di menu kiri dimasukkan ke koleksi itu.
+  onDrop(async (video, target) => {
+    if (target.kind !== "collection") return;
+    const c = store.collections.find((x) => x.id === target.id);
+    if (video.collectionIds.includes(target.id)) {
+      store.toast({ tone: "info", title: "Sudah ada di koleksi", message: c?.name });
+      return;
+    }
+    try {
+      await api.setInCollection(target.id, video.id, true);
+      store.toast({ tone: "success", title: `Ditambahkan ke ${c?.name ?? "koleksi"}`, message: video.title });
+      await store.refreshMeta();
+      store.bumpLibrary();
+    } catch (e) {
+      store.error(e);
+    }
+  });
+
+  const dragThumb = $derived(drag.video ? api.fileSrc(drag.video.thumbnailPath) : null);
+  const dragHint = $derived.by(() => {
+    const t = drag.target;
+    if (!t) return "Seret ke koleksi di menu kiri, atau ke posisi lain";
+    if (t.kind === "collection") return `Tambahkan ke ${store.collections.find((c) => c.id === t.id)?.name ?? "koleksi"}`;
+    return t.after ? "Letakkan sesudahnya" : "Letakkan sebelumnya";
+  });
 
   let ready = $state(false);
   let failed = $state<string | null>(null);
@@ -54,8 +81,7 @@
     <main class="relative min-w-0 flex-1 overflow-y-auto">
       <div data-tauri-drag-region class="sticky top-0 z-20 h-7 w-full"></div>
       {#key store.route}
-        <!-- Ruang ekstra di bawah supaya pemutar mini tidak menutupi isi halaman. -->
-        <div class="animate-fade-up px-10 {store.player?.mode === 'mini' ? 'pb-56' : 'pb-16'}">
+        <div class="animate-fade-up px-10 pb-16">
           {#if store.route === "gallery"}
             <GalleryPage />
           {:else if store.route === "downloads"}
@@ -69,6 +95,19 @@
       {/key}
     </main>
   </div>
+  {#if drag.video}
+    <!-- Bayangan video yang sedang diseret. -->
+    <div
+      class="pointer-events-none fixed z-[120] w-48 -translate-x-1/2 -translate-y-[110%] overflow-hidden rounded-xl bg-elevated shadow-2xl ring-2 ring-accent"
+      style="left: {drag.x}px; top: {drag.y}px"
+    >
+      {#if dragThumb}<img src={dragThumb} alt="" class="aspect-video w-full object-cover" />{/if}
+      <div class="px-3 py-2">
+        <p class="truncate text-xs font-semibold text-fg">{drag.video.title}</p>
+        <p class="mt-0.5 truncate text-[11px] {drag.target ? 'text-accent' : 'text-muted'}">{dragHint}</p>
+      </div>
+    </div>
+  {/if}
   {#if store.player}
     {#key store.player.video.id}
       <Player />

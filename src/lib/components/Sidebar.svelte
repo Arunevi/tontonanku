@@ -16,12 +16,12 @@
   import { api, isTauri } from "../api";
   import { flattenTree, pathOf } from "../collections";
   import { store, type Route } from "../store.svelte";
+  import { drag } from "../drag.svelte";
 
   const nav: { route: Route; label: string; icon: typeof Library }[] = [
     { route: "gallery", label: "Galeri", icon: Library },
     { route: "downloads", label: "Unduh", icon: Download },
     { route: "collections", label: "Koleksi", icon: Clapperboard },
-    { route: "settings", label: "Pengaturan", icon: Settings },
   ];
 
   function go(route: Route) {
@@ -127,9 +127,12 @@
         {const c = $derived(row.collection)}
         {const active = $derived(store.route === "gallery" && store.filter.collectionId === c.id)}
         {const open = $derived(visibleExpanded.has(c.id))}
+        {const dropping = $derived(drag.target?.kind === "collection" && drag.target.id === c.id)}
         <div
-          class="group flex h-9 items-center rounded-lg pr-2 text-[13px] transition-colors {active ? 'bg-fg/5 text-fg' : 'text-muted hover:text-fg'}"
+          class="group flex h-9 items-center rounded-lg pr-2 text-[13px] transition-colors
+            {dropping ? 'bg-accent-soft text-accent ring-1 ring-accent' : active ? 'bg-fg/5 text-fg' : drag.video ? 'text-fg outline-1 -outline-offset-1 outline-dashed outline-line' : 'text-muted hover:text-fg'}"
           style="padding-left: {4 + row.depth * 14}px"
+          data-drop-collection={c.id}
         >
           {#if row.hasChildren}
             <button
@@ -161,43 +164,59 @@
         style="height: {store.dockHeight || (store.player.video.audioOnly ? 60 : 172)}px"
       ></div>
     {/if}
-    <button
-      class="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line text-xs font-medium text-muted transition-colors hover:text-fg"
-      onclick={() => store.saveSettings({ theme: isDark ? "light" : "dark" })}
-    >
-      {#if isDark}<Sun class="size-4" /> Mode terang{:else}<Moon class="size-4" /> Mode gelap{/if}
-    </button>
-    {#if store.update?.available}
+    <!-- Satu baris tiga ikon: tema, Pengaturan, pembaruan. -->
+    <div class="grid grid-cols-3 gap-2">
       <button
-        class="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-70"
-        onclick={() => (store.update?.installable ? store.installUpdate() : api.openReleasePage().catch((e) => store.error(e)))}
-        disabled={store.updateInstalling}
-        title={store.update.installable ? "Unduh dan pasang versi baru" : "Buka halaman rilis"}
+        class="grid h-10 place-items-center rounded-xl border border-line text-muted transition-colors hover:text-fg"
+        onclick={() => store.saveSettings({ theme: isDark ? "light" : "dark" })}
+        aria-label={isDark ? "Mode terang" : "Mode gelap"}
+        title={isDark ? "Mode terang" : "Mode gelap"}
       >
-        {#if store.updateInstalling}
-          <LoaderCircle class="size-4 animate-spin" />
-          {store.updateProgress?.total
-            ? `Mengunduh ${Math.round((store.updateProgress.downloaded / store.updateProgress.total) * 100)}%`
-            : "Memperbarui…"}
-        {:else}
-          <CircleArrowUp class="size-4" /> Perbarui ke {store.update.latest}
-        {/if}
+        {#if isDark}<Sun class="size-[18px]" />{:else}<Moon class="size-[18px]" />{/if}
       </button>
-    {:else}
       <button
-        class="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line text-xs font-medium text-muted transition-colors hover:text-fg disabled:opacity-70"
-        onclick={manualCheck}
-        disabled={store.updateChecking || !isTauri}
+        class="grid h-10 place-items-center rounded-xl border transition-colors
+          {store.route === 'settings' ? 'border-accent/40 bg-accent-soft text-accent' : 'border-line text-muted hover:text-fg'}"
+        onclick={() => go("settings")}
+        aria-label="Pengaturan"
+        title="Pengaturan"
       >
-        {#if store.updateChecking}
-          <LoaderCircle class="size-4 animate-spin" /> Memeriksa…
-        {:else if upToDate}
-          <CircleCheck class="size-4" /> Sudah versi terbaru
-        {:else}
-          <RefreshCw class="size-4" /> Periksa pembaruan
-        {/if}
+        <Settings class="size-[18px]" />
       </button>
-    {/if}
-    <p class="mt-3 text-center text-[11px] text-muted/70">TontonanKu v{__APP_VERSION__}</p>
+      {#if store.update?.available}
+        <button
+          class="relative grid h-10 place-items-center rounded-xl bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-70"
+          onclick={() => (store.update?.installable ? store.installUpdate() : api.openReleasePage().catch((e) => store.error(e)))}
+          disabled={store.updateInstalling}
+          aria-label="Perbarui ke {store.update.latest}"
+          title={store.updateInstalling
+            ? store.updateProgress?.total
+              ? `Mengunduh ${Math.round((store.updateProgress.downloaded / store.updateProgress.total) * 100)}%`
+              : "Memperbarui…"
+            : `Perbarui ke ${store.update.latest}`}
+        >
+          {#if store.updateInstalling}<LoaderCircle class="size-[18px] animate-spin" />{:else}<CircleArrowUp class="size-[18px]" />{/if}
+        </button>
+      {:else}
+        <button
+          class="grid h-10 place-items-center rounded-xl border border-line text-muted transition-colors hover:text-fg disabled:opacity-70"
+          onclick={manualCheck}
+          disabled={store.updateChecking || !isTauri}
+          aria-label="Periksa pembaruan"
+          title={upToDate ? "Sudah versi terbaru" : "Periksa pembaruan"}
+        >
+          {#if store.updateChecking}
+            <LoaderCircle class="size-[18px] animate-spin" />
+          {:else if upToDate}
+            <CircleCheck class="size-[18px] text-emerald-500" />
+          {:else}
+            <RefreshCw class="size-[18px]" />
+          {/if}
+        </button>
+      {/if}
+    </div>
+    <p class="mt-2.5 text-center text-[11px] text-muted/70">
+      {store.update?.available ? `v${__APP_VERSION__} · ${store.update.latest} tersedia` : `TontonanKu v${__APP_VERSION__}`}
+    </p>
   </div>
 </aside>
