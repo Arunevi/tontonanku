@@ -82,6 +82,22 @@ deno_url() {
   echo "$base/deno-$1.zip"
 }
 
+# Git Bash di Windows tidak punya `unzip`, jadi ada cadangan lewat Python/PowerShell.
+extract_zip() { # zip dest
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q "$1" -d "$2"
+  elif command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+  elif command -v python >/dev/null 2>&1; then
+    python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+  elif command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+    powershell.exe -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(cygpath -w "$1")' -DestinationPath '$(cygpath -w "$2")'"
+  else
+    echo "Tidak ada alat untuk membuka berkas .zip (unzip/python/powershell)." >&2
+    exit 1
+  fi
+}
+
 fetch_single() { # triple -> menaruh 4 binary untuk triple ini di $2 (folder)
   local triple="$1" out="$2" fa ya
   fa="$(ffmpeg_asset "$triple")"
@@ -108,7 +124,7 @@ fetch_single() { # triple -> menaruh 4 binary untuk triple ini di $2 (folder)
   done
 
   download "$(deno_url "$triple")" "$TMP/deno-$triple.zip"
-  unzip -o -q "$TMP/deno-$triple.zip" -d "$out"
+  extract_zip "$TMP/deno-$triple.zip" "$out"
 
   chmod +x "$out"/* 2>/dev/null || true
 }
