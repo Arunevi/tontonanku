@@ -30,6 +30,7 @@
   import { formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
   import type { Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
+  import { claimVideo, ownsVideo, parkVideo, releaseVideo, videoInPip, type MediaOwner } from "../media";
 
   // Komponen ini di-mount ulang setiap video berganti (lihat {#key} di App.svelte),
   // tapi TIDAK di-unmount saat pengguna kembali ke galeri: pemutar hanya diperkecil
@@ -156,7 +157,8 @@
   function savePosition(pos = el?.currentTime ?? 0) {
     // Saat ditutup atau berganti resolusi, elemen <video> sempat kembali ke 0 dan
     // memicu event "pause"; jangan sampai itu menimpa posisi tontonan.
-    if (stopped || pendingSwitch) return;
+    // Sebelum video ini selesai dimuat, elemen bersama masih bisa melaporkan posisi video sebelumnya.
+    if (stopped || pendingSwitch || firstLoad) return;
     if (Math.abs(pos - lastSaved) < 1) return;
     lastSaved = pos;
     video.lastPosition = pos;
@@ -604,6 +606,95 @@
     else untrack(poke);
   });
 
+  // ---------- Elemen video bersama ----------
+
+  let offVideo: (() => void)[] = [];
+
+  /** Lepas semua event dari elemen bersama; pemutar ini tidak lagi mengendalikannya. */
+  function detachVideo() {
+    offVideo.forEach((off) => off());
+    offVideo = [];
+    el = undefined;
+  }
+
+  const me: MediaOwner = {
+    // Video lain mengambil alih (mis. video berikutnya): simpan posisi lalu lepas.
+    release() {
+      savePosition();
+      stopped = true;
+      detachVideo();
+    },
+  };
+
+  function attachVideo(host: HTMLDivElement) {
+    const v = claimVideo(me);
+    v.className = "size-full object-contain";
+    host.appendChild(v);
+    const on = <K extends keyof HTMLMediaElementEventMap>(type: K, fn: (e: HTMLMediaElementEventMap[K]) => void) => {
+      v.addEventListener(type, fn);
+      offVideo.push(() => v.removeEventListener(type, fn));
+    };
+    on("play", () => (paused = false));
+    on("pause", () => {
+      paused = true;
+      savePosition();
+      controlsVisible = true;
+    });
+    on("timeupdate", () => (current = v.currentTime));
+    on("seeked", () => (current = v.currentTime));
+    on("loadedmetadata", onLoaded);
+    on("progress", () => {
+      if (v.buffered.length && duration) buffered = (v.buffered.end(v.buffered.length - 1) / duration) * 100;
+    });
+    on("ended", onEnded);
+    on("error", onMediaError);
+    const click = () => (compact ? store.expandPlayer() : toggle());
+    const dbl = () => !compact && toggleFullscreen();
+    v.addEventListener("click", click);
+    v.addEventListener("dblclick", dbl);
+    offVideo.push(() => v.removeEventListener("click", click), () => v.removeEventListener("dblclick", dbl));
+    v.volume = volume;
+    v.muted = muted;
+    paused = v.paused;
+    inPip = videoInPip(v);
+    el = v;
+    return () => {
+      if (ownsVideo(me)) detachVideo();
+      parkVideo(host);
+    };
+  }
+
+  // Sumber, poster dan subtitle diatur langsung pada elemen bersama.
+  $effect(() => {
+    const v = el;
+    const s = src;
+    if (!v || !s) return;
+    if (v.getAttribute("src") !== s) v.src = s;
+  });
+
+  $effect(() => {
+    const v = el;
+    if (!v) return;
+    v.poster = audioOnly ? "" : (poster ?? "");
+  });
+
+  $effect(() => {
+    const v = el;
+    const list = tracks;
+    if (!v) return;
+    v.querySelectorAll("track").forEach((t) => t.remove());
+    for (const t of list) {
+      const tr = document.createElement("track");
+      tr.kind = "subtitles";
+      tr.srclang = t.lang;
+      tr.label = subtitleLabel(t.lang);
+      tr.src = t.src!;
+      tr.addEventListener("load", applySubtitles);
+      v.appendChild(tr);
+    }
+    applySubtitles();
+  });
+
   // ---------- Disimpan di menu kiri ----------
 
   let wrapperHeight = $state(0);
@@ -684,20 +775,23 @@
   });
 
   onDestroy(() => {
-    savePosition();
-    stopped = true;
     clearInterval(saveTimer);
     clearInterval(countdownTimer);
     clearTimeout(hideTimer);
-    clearMediaSession();
-    // Hentikan media sepenuhnya, termasuk yang sedang di jendela PiP, supaya
-    // tidak ada suara dobel saat video lain dibuka.
-    exitPip();
-    if (el) {
+    // Video berikutnya sudah mengambil alih elemen bersama: jangan sentuh medianya.
+    if (!ownsVideo(me)) return;
+    savePosition();
+    stopped = true;
+    if (!store.player && el) {
+      // Pemutar ditutup: hentikan media sepenuhnya, termasuk yang sedang di jendela PiP.
+      clearMediaSession();
+      exitPip();
       el.pause();
       el.removeAttribute("src");
       el.load();
     }
+    detachVideo();
+    releaseVideo(me);
   });
 
   const progress = $derived(duration ? (current / duration) * 100 : 0);
@@ -743,32 +837,8 @@
       >
   <div class={compact ? (audioOnly ? "relative h-0" : "group/mini relative aspect-video") : "absolute inset-0"}>
     {#if src}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video
-        bind:this={el}
-        {src}
-        poster={audioOnly ? undefined : poster}
-        class="absolute inset-0 size-full object-contain {compact && audioOnly ? 'hidden' : ''}"
-        playsinline
-        bind:paused
-        bind:currentTime={current}
-        onloadedmetadata={onLoaded}
-        onprogress={() => {
-          if (el && el.buffered.length) buffered = (el.buffered.end(el.buffered.length - 1) / duration) * 100;
-        }}
-        onpause={() => {
-          savePosition();
-          controlsVisible = true;
-        }}
-        onended={onEnded}
-        onerror={onMediaError}
-        onclick={() => (compact ? store.expandPlayer() : toggle())}
-        ondblclick={() => !compact && toggleFullscreen()}
-      >
-        {#each tracks as t (t.path)}
-          <track kind="subtitles" srclang={t.lang} label={subtitleLabel(t.lang)} src={t.src} onload={applySubtitles} />
-        {/each}
-      </video>
+      <!-- Elemen <video> bersama (lihat media.ts) dipasang di sini, supaya PiP tetap jalan saat ganti video. -->
+      <div class="absolute inset-0 {compact && audioOnly ? 'hidden' : ''}" {@attach attachVideo}></div>
     {:else if !compact}
       <div class="absolute inset-0">
         {#if poster}<img src={poster} alt="" class="size-full object-cover opacity-40 blur-sm" />{/if}
