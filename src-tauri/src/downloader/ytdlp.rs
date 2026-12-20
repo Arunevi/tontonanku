@@ -86,6 +86,39 @@ fn exe_name(base: &str) -> String {
     }
 }
 
+/// Path yt-dlp yang dipakai aplikasi. Saat pertama kali dijalankan, sidecar
+/// bawaan disalin ke folder data aplikasi yang bisa ditulis, supaya
+/// `yt-dlp -U` bisa memperbarui dirinya sendiri tanpa menyentuh bundle .app.
+pub fn ytdlp_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    let bin_dir = app.path().app_local_data_dir().ok()?.join("bin");
+    let target = bin_dir.join(exe_name("yt-dlp"));
+    if target.exists() {
+        return Some(target);
+    }
+    let bundled = sidecar_dir()?.join(exe_name("yt-dlp"));
+    if !bundled.exists() {
+        return None;
+    }
+    std::fs::create_dir_all(&bin_dir).ok()?;
+    std::fs::copy(&bundled, &target).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+    }
+    Some(target)
+}
+
+/// Membuat perintah yt-dlp (salinan yang bisa diperbarui, atau sidecar bawaan).
+pub fn command(app: &tauri::AppHandle) -> Result<tauri_plugin_shell::process::Command, AppError> {
+    use tauri_plugin_shell::ShellExt;
+    Ok(match ytdlp_path(app) {
+        Some(path) => app.shell().command(path),
+        None => app.shell().sidecar("yt-dlp")?,
+    })
+}
+
 /// Argumen umum yang dipakai di setiap pemanggilan yt-dlp.
 fn common_args() -> Vec<String> {
     let mut args = vec!["--no-colors".to_string(), "--no-warnings".to_string()];

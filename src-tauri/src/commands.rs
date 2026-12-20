@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_shell::ShellExt;
 
 use crate::db::{Collection, Settings, Video, VideoQuery};
 use crate::downloader::{self, DownloadJob, EnqueueResult, Quality};
@@ -161,7 +160,7 @@ pub struct ToolInfo {
 
 #[tauri::command]
 pub async fn tool_info(app: AppHandle) -> ToolInfo {
-    let version = match app.shell().sidecar("yt-dlp") {
+    let version = match downloader::ytdlp::command(&app) {
         Ok(cmd) => cmd
             .arg("--version")
             .output()
@@ -182,7 +181,7 @@ pub async fn tool_info(app: AppHandle) -> ToolInfo {
 
 #[tauri::command]
 pub async fn update_ytdlp(app: AppHandle) -> AppResult<String> {
-    let out = app.shell().sidecar("yt-dlp")?.arg("-U").output().await?;
+    let out = downloader::ytdlp::command(&app)?.arg("-U").output().await?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
@@ -192,7 +191,7 @@ pub async fn update_ytdlp(app: AppHandle) -> AppResult<String> {
         let lines: Vec<String> = stderr.lines().chain(stdout.lines()).map(String::from).collect();
         Err(match downloader::ytdlp::classify_error(&lines) {
             AppError::YtDlp(m) => AppError::YtDlp(format!(
-                "Gagal memperbarui yt-dlp. {m} (Jika aplikasi terpasang di /Applications, jalankan `npm run sidecars` untuk build berikutnya.)"
+                "Gagal memperbarui yt-dlp. {m}"
             )),
             other => other,
         })

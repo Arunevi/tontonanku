@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
-use tauri_plugin_shell::ShellExt;
 
 use crate::error::{AppError, AppResult};
 use crate::library;
@@ -122,9 +121,7 @@ fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
 /// Membaca URL (video atau playlist), lalu menambahkan setiap video ke antrean.
 pub async fn enqueue(app: &AppHandle, raw_url: &str, quality: Quality) -> AppResult<EnqueueResult> {
     let url = ytdlp::validate_url(raw_url)?;
-    let output = app
-        .shell()
-        .sidecar("yt-dlp")?
+    let output = ytdlp::command(app)?
         .args(ytdlp::expand_args(&url))
         .output()
         .await?;
@@ -239,9 +236,7 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
         }
     }
 
-    let (mut rx, child) = app
-        .shell()
-        .sidecar("yt-dlp")?
+    let (mut rx, child) = ytdlp::command(app)?
         .args(ytdlp::download_args(&job.url, &dir, job.quality))
         .spawn()?;
     st.downloads.lock().children.insert(id.to_string(), child);

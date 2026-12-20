@@ -141,5 +141,6 @@ npm run screenshots
 - **Format video**: yt-dlp diminta mengutamakan H.264 + AAC dalam MP4 (`-S vcodec:h264,res,acodec:aac`) karena itulah yang pasti bisa diputar WKWebView. Akibatnya "Terbaik" biasanya maksimal 1080p di YouTube (resolusi di atasnya hanya tersedia dalam VP9/AV1).
 - **Progress**: yt-dlp dijalankan dengan `--newline --progress-template` khusus; Rust membaca stdout baris per baris dan mengirim event `download://job` (dibatasi ±5 kali/detik) ke UI.
 - **Error**: stderr yt-dlp diklasifikasikan menjadi `invalid_url`, `disk_full`, `ytdlp` (video privat/tidak tersedia, tidak ada koneksi, format tidak ada, dsb.). Ruang disk juga dicek sebelum mulai (minimal 300 MB).
-- **Pembaruan yt-dlp**: tombol di Pengaturan menjalankan `yt-dlp -U`. Ini bekerja selama binary bisa ditulis (mode dev). Untuk aplikasi yang sudah dibundel dan ditandatangani, jalankan `npm run sidecars -- --force` lalu build ulang.
+- **Pembaruan yt-dlp**: saat pertama dipakai, yt-dlp bawaan disalin ke `~/Library/Application Support/id.tontonanku.app/bin/`. Tombol di Pengaturan menjalankan `yt-dlp -U` pada salinan itu, jadi bundle `.app` tidak diubah.
+- **Penandatanganan**: build ditandatangani ad-hoc tanpa hardened runtime. yt-dlp_macos adalah binary PyInstaller yang memuat Python.framework milik tim lain, dan hardened runtime akan menolaknya ("different Team IDs").
 - **Akses berkas**: video diputar lewat asset protocol Tauri; folder unduhan didaftarkan ke scope saat aplikasi mulai dan saat folder diganti.

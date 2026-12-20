@@ -65,6 +65,16 @@ jobs:
       - name: Build aplikasi
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles app,dmg
 
+      - name: Uji sidecar di dalam .app
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          APP=$(ls -d src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app)
+          codesign -dv --verbose=2 "$APP/Contents/MacOS/yt-dlp" 2>&1 | grep -E "flags|Signature" || true
+          "$APP/Contents/MacOS/yt-dlp" --version
+          "$APP/Contents/MacOS/ffmpeg" -hide_banner -version | head -1
+          "$APP/Contents/MacOS/ffprobe" -hide_banner -version | head -1
+          "$APP/Contents/MacOS/deno" --version
+
       - name: Ukuran hasil build
         run: |
           B=src-tauri/target/${{ matrix.target }}/release/bundle
