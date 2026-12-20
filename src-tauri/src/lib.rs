@@ -5,9 +5,12 @@ mod commands;
 mod db;
 mod downloader;
 mod error;
+mod lan;
 mod library;
+mod manage;
 mod net;
 mod state;
+mod subscriptions;
 mod tools;
 mod updater;
 
@@ -34,7 +37,10 @@ pub fn run() {
                 .video_dir()
                 .map(|d| d.join("TontonanKu"))
                 .unwrap_or_else(|_| data_dir.join("Unduhan"));
-            let settings = db.load_settings(&default_dir.to_string_lossy())?;
+            let mut settings = db.load_settings(&default_dir.to_string_lossy())?;
+            if settings.device_name.is_empty() {
+                settings.device_name = lan::default_device_name();
+            }
             let _ = std::fs::create_dir_all(&settings.download_dir);
             library::allow_dir(handle, std::path::Path::new(&settings.download_dir));
             if let Ok(videos) = db.list_videos(&db::VideoQuery::default()) {
@@ -46,6 +52,11 @@ pub fn run() {
             state.downloads.restore(&state.db);
             app.manage(state);
             downloader::subtitles::start_worker(handle);
+            subscriptions::start_worker(handle);
+            {
+                let s = handle.state::<AppState>().settings();
+                lan::apply(handle, s.lan_enabled, &s.device_name);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -88,6 +99,29 @@ pub fn run() {
             commands::install_tools,
             commands::install_app_update,
             commands::open_release_page,
+            commands::rename_video,
+            commands::import_files,
+            commands::storage_overview,
+            commands::delete_orphan_files,
+            commands::list_subscriptions,
+            commands::add_subscription,
+            commands::update_subscription,
+            commands::delete_subscription,
+            commands::check_subscriptions,
+            commands::subscription_items,
+            commands::download_subscription_item,
+            commands::skip_subscription_item,
+            commands::lan_status,
+            commands::lan_share,
+            commands::lan_accept_offer,
+            commands::lan_decline_offer,
+            commands::party_start,
+            commands::party_update,
+            commands::party_end,
+            commands::party_join,
+            commands::party_poll,
+            commands::party_control,
+            commands::party_leave,
         ])
         .build(tauri::generate_context!())
         .expect("gagal memulai TontonanKu");
@@ -95,6 +129,8 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::ExitRequested { .. } = event {
             downloader::shutdown(handle);
+            lan::leave();
+            lan::apply(handle, false, "");
         }
     });
 }
