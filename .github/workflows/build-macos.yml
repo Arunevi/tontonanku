@@ -1,0 +1,115 @@
+name: Build macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build .dmg (${{ matrix.arch }})
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: apple-silicon
+            target: aarch64-apple-darwin
+          - arch: intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+
+      - name: Pasang dependensi
+        run: npm ci
+
+      - name: Periksa frontend
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: npm run check
+
+      - name: Unduh sidecar
+        run: |
+          bash scripts/fetch-sidecars.sh --target ${{ matrix.target }}
+          # Tes Rust berjalan di host (arm64) dan butuh sidecar untuk host juga.
+          if [ "${{ matrix.target }}" != "aarch64-apple-darwin" ]; then
+            bash scripts/fetch-sidecars.sh --target aarch64-apple-darwin
+          fi
+          ls -lh src-tauri/binaries
+
+      - name: Tes Rust
+        if: matrix.target == 'aarch64-apple-darwin'
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build aplikasi
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles app,dmg
+
+      - name: Uji sidecar di dalam .app
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          APP=$(ls -d src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app)
+          codesign -dv --verbose=2 "$APP/Contents/MacOS/yt-dlp" 2>&1 | grep -E "flags|Signature" || true
+          "$APP/Contents/MacOS/yt-dlp" --version
+          "$APP/Contents/MacOS/ffmpeg" -hide_banner -version | head -1
+          "$APP/Contents/MacOS/ffprobe" -hide_banner -version | head -1
+          "$APP/Contents/MacOS/deno" --version
+
+      - name: Ukuran hasil build
+        run: |
+          B=src-tauri/target/${{ matrix.target }}/release/bundle
+          du -sh "$B"/macos/*.app "$B"/dmg/*.dmg
+          du -h "$B"/macos/*.app/Contents/MacOS/* | sort -h
+
+      - name: Unggah hasil build
+        uses: actions/upload-artifact@v4
+        with:
+          name: TontonanKu-macOS-${{ matrix.arch }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  release:
+    name: Terbitkan GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.dmg
+          generate_release_notes: true
+          body: |
+            Unduh sesuai Mac kamu:
+            - **aarch64** → Mac Apple Silicon (M1/M2/M3/M4)
+            - **x64** → Mac Intel
+
+            Aplikasi belum ditandatangani sertifikat Apple. Saat pertama dibuka: klik kanan → **Buka**,
+            atau jalankan `xattr -dr com.apple.quarantine /Applications/TontonanKu.app`.

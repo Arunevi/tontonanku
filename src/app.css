@@ -1,0 +1,163 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/plus-jakarta-sans";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Token warna semantik; nilainya berganti sesuai tema. */
+:root {
+  --bg: #f6f6f8;
+  --surface: #ffffff;
+  --elevated: #ffffff;
+  --sunken: #ececf1;
+  --line: rgb(15 15 25 / 0.08);
+  --fg: #12121a;
+  --muted: #6b6b7b;
+  --accent: #e11d48;
+  --accent-soft: rgb(225 29 72 / 0.12);
+  --shadow: 0 10px 30px -12px rgb(20 20 40 / 0.25);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #0b0b10;
+  --surface: #14141c;
+  --elevated: #1c1c27;
+  --sunken: #0f0f15;
+  --line: rgb(255 255 255 / 0.07);
+  --fg: #f4f4f7;
+  --muted: #9a9aae;
+  --accent: #ff4d63;
+  --accent-soft: rgb(255 77 99 / 0.14);
+  --shadow: 0 20px 50px -20px rgb(0 0 0 / 0.8);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --shadow-card: var(--shadow);
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv11", "ss01";
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* Scrollbar tipis yang tidak mengganggu. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(127 127 140 / 0.35) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(127 127 140 / 0.3);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 h-10 text-sm font-medium transition-all duration-200 ease-out-soft disabled:opacity-50 disabled:pointer-events-none active:scale-[0.97];
+}
+@utility btn-primary {
+  @apply btn bg-accent text-white shadow-[0_8px_24px_-8px_var(--accent)] hover:brightness-110;
+}
+@utility btn-ghost {
+  @apply btn text-fg hover:bg-fg/5;
+}
+@utility btn-soft {
+  @apply btn bg-fg/5 text-fg hover:bg-fg/10;
+}
+@utility icon-btn {
+  @apply inline-flex items-center justify-center size-9 rounded-full text-muted hover:text-fg hover:bg-fg/8 transition-colors duration-150;
+}
+@utility input {
+  @apply h-11 w-full rounded-xl bg-sunken border border-line px-4 text-sm text-fg placeholder:text-muted/70 outline-none transition-all focus:border-accent/60 focus:ring-4 focus:ring-accent/15;
+}
+@utility chip {
+  @apply inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-medium border border-line bg-surface text-muted hover:text-fg transition-colors whitespace-nowrap;
+}
+@utility chip-active {
+  @apply chip bg-accent-soft text-accent border-accent/30 hover:text-accent;
+}
+@utility card {
+  @apply rounded-2xl bg-surface border border-line;
+}
+@utility page-title {
+  @apply font-display text-[28px] font-bold tracking-tight text-fg;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fade-up {
+  animation: fade-up 0.45s var(--ease-out-soft) both;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+.progress-stripes {
+  background-image: linear-gradient(110deg, transparent 25%, rgb(255 255 255 / 0.25) 50%, transparent 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

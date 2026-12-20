@@ -1,0 +1,95 @@
+<script lang="ts">
+  import { Clapperboard, Download, Heart, Library, Moon, Settings, Sun } from "@lucide/svelte";
+  import { store, type Route } from "../store.svelte";
+
+  const nav: { route: Route; label: string; icon: typeof Library }[] = [
+    { route: "gallery", label: "Galeri", icon: Library },
+    { route: "downloads", label: "Unduh", icon: Download },
+    { route: "collections", label: "Koleksi", icon: Clapperboard },
+    { route: "settings", label: "Pengaturan", icon: Settings },
+  ];
+
+  function go(route: Route) {
+    if (route === "gallery") {
+      store.filter = { ...store.filter, favoritesOnly: false, collectionId: null };
+    }
+    store.route = route;
+  }
+
+  function showFavorites() {
+    store.filter = { ...store.filter, favoritesOnly: true, collectionId: null };
+    store.route = "gallery";
+  }
+
+  const isDark = $derived((store.settings?.theme ?? "dark") === "dark");
+  const favActive = $derived(store.route === "gallery" && store.filter.favoritesOnly);
+</script>
+
+<aside class="relative flex w-60 shrink-0 flex-col border-r border-line bg-surface/60 backdrop-blur-xl">
+  <div data-tauri-drag-region class="h-10 shrink-0"></div>
+  <div class="flex items-center gap-3 px-6 pb-8" data-tauri-drag-region>
+    <img src="/logo.svg" alt="" class="size-9 rounded-xl shadow-[0_8px_24px_-8px_var(--accent)]" />
+    <div class="leading-tight">
+      <p class="font-display text-[17px] font-bold tracking-tight">TontonanKu</p>
+      <p class="text-[11px] text-muted">Bioskop pribadimu</p>
+    </div>
+  </div>
+
+  <nav class="flex flex-col gap-1 px-3">
+    {#each nav as item (item.route)}
+      {const active = $derived(store.route === item.route && !(item.route === "gallery" && favActive))}
+      <button
+        class="group relative flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
+          {active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
+        onclick={() => go(item.route)}
+      >
+        {#if active}
+          <span class="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-accent"></span>
+        {/if}
+        <item.icon class="size-[18px]" strokeWidth={2} />
+        {item.label}
+        {#if item.route === "downloads" && store.activeDownloads > 0}
+          <span class="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-white">
+            {store.activeDownloads}
+          </span>
+        {/if}
+      </button>
+      {#if item.route === "gallery"}
+        <button
+          class="flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
+            {favActive ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
+          onclick={showFavorites}
+        >
+          <Heart class="size-[18px]" strokeWidth={2} />
+          Favorit
+        </button>
+      {/if}
+    {/each}
+  </nav>
+
+  {#if store.collections.length}
+    <p class="mt-8 px-6 text-[11px] font-semibold uppercase tracking-wider text-muted/70">Koleksimu</p>
+    <div class="mt-2 flex flex-col gap-0.5 overflow-y-auto px-3">
+      {#each store.collections.slice(0, 6) as c (c.id)}
+        {const active = $derived(store.route === "gallery" && store.filter.collectionId === c.id)}
+        <button
+          class="flex h-9 items-center justify-between rounded-lg px-3 text-[13px] transition-colors
+            {active ? 'bg-fg/5 text-fg' : 'text-muted hover:text-fg'}"
+          onclick={() => store.openCollection(c.id)}
+        >
+          <span class="truncate">{c.name}</span>
+          <span class="text-[11px] text-muted/70">{c.videoCount}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="mt-auto p-4">
+    <button
+      class="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line text-xs font-medium text-muted transition-colors hover:text-fg"
+      onclick={() => store.saveSettings({ theme: isDark ? "light" : "dark" })}
+    >
+      {#if isDark}<Sun class="size-4" /> Mode terang{:else}<Moon class="size-4" /> Mode gelap{/if}
+    </button>
+  </div>
+</aside>

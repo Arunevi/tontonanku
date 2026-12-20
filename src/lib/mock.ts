@@ -1,0 +1,247 @@
+// Backend tiruan untuk pengembangan UI di browser (tanpa Tauri).
+// Thumbnail dibuat sebagai SVG lokal, jadi tetap tanpa request internet.
+import type { Backend } from "./api";
+import type { Collection, DownloadJob, Settings, Video } from "./types";
+
+const palettes = [
+  ["#1e1b4b", "#7c3aed", "#f472b6"],
+  ["#0c4a6e", "#0ea5e9", "#a5f3fc"],
+  ["#431407", "#ea580c", "#fde68a"],
+  ["#052e16", "#16a34a", "#bef264"],
+  ["#1f2937", "#475569", "#e2e8f0"],
+  ["#4c0519", "#e11d48", "#fecdd3"],
+  ["#172554", "#2563eb", "#fbbf24"],
+  ["#3b0764", "#c026d3", "#fdba74"],
+];
+
+function thumb(i: number, kind: "mountain" | "city" | "wave" | "sun"): string {
+  const [a, b, c] = palettes[i % palettes.length];
+  const shapes: Record<typeof kind, string> = {
+    mountain: `<path d="M0 260 L120 150 L200 210 L300 110 L420 230 L480 190 L480 270 L0 270Z" fill="${a}" opacity=".85"/><path d="M0 270 L90 200 L190 250 L320 170 L480 250 L480 270Z" fill="${a}"/><circle cx="360" cy="80" r="34" fill="${c}" opacity=".9"/>`,
+    city: Array.from({ length: 14 }, (_, k) => {
+      const w = 26 + ((k * 13) % 18);
+      const h = 60 + ((k * 47) % 120);
+      return `<rect x="${k * 36}" y="${270 - h}" width="${w}" height="${h}" fill="${a}" opacity="${0.7 + (k % 3) * 0.1}"/>`;
+    }).join("") + `<circle cx="110" cy="70" r="26" fill="${c}" opacity=".8"/>`,
+    wave: `<path d="M0 190 Q120 150 240 190 T480 190 V270 H0Z" fill="${a}" opacity=".6"/><path d="M0 220 Q120 180 240 220 T480 220 V270 H0Z" fill="${a}"/><circle cx="240" cy="110" r="44" fill="${c}" opacity=".85"/>`,
+    sun: `<circle cx="240" cy="150" r="90" fill="${c}" opacity=".9"/><rect y="200" width="480" height="70" fill="${a}"/><rect y="215" width="480" height="4" fill="${c}" opacity=".4"/><rect y="235" width="480" height="3" fill="${c}" opacity=".3"/>`,
+  };
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${b}"/><stop offset="1" stop-color="${a}"/></linearGradient></defs><rect width="480" height="270" fill="url(#g)"/>${shapes[kind]}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const kinds = ["mountain", "city", "wave", "sun"] as const;
+const DAY = 86400000;
+const now = Date.now();
+
+const seed: Array<[string, string, number, number, number]> = [
+  ["Menjelajah Gunung Rinjani: Pendakian 3 Hari ke Puncak", "Jejak Nusantara", 1834, 1080, 1],
+  ["Belajar Rust dari Nol — Ownership & Borrowing", "Kode Santai", 2710, 1080, 3],
+  ["Resep Rendang Padang Asli yang Empuk dan Meresap", "Dapur Bunda", 924, 1080, 2],
+  ["Lo-fi Hujan di Jakarta — 1 Jam untuk Fokus", "Senja Beats", 3600, 0, 4],
+  ["Dokumenter: Kehidupan Bawah Laut Raja Ampat", "Biru Indonesia", 2985, 2160, 6],
+  ["Review Kamera Mirrorless Terbaik 2026", "Gadget Jujur", 1120, 1080, 9],
+  ["Tutorial Svelte 5 Runes untuk Pemula", "Kode Santai", 1530, 720, 11],
+  ["Jalan-jalan Malam di Kyoto (Tanpa Narasi)", "Langkah Kecil", 2245, 1440, 14],
+  ["Cara Membuat Kopi Tubruk yang Nikmat", "Dapur Bunda", 488, 720, 20],
+  ["Sejarah Singkat Kerajaan Majapahit", "Cerita Masa Lalu", 1760, 1080, 25],
+  ["Timelapse Matahari Terbit di Bromo", "Jejak Nusantara", 312, 2160, 31],
+  ["Podcast: Hidup Minimalis di Kota Besar", "Obrolan Pagi", 4210, 0, 40],
+];
+
+let videos: Video[] = seed.map(([title, channel, duration, height, ago], i) => ({
+  id: `mock${i}`,
+  sourceUrl: `https://www.youtube.com/watch?v=mock${i}`,
+  title,
+  channel,
+  channelId: channel,
+  description: "",
+  duration,
+  width: height ? Math.round((height * 16) / 9) : null,
+  height: height || null,
+  filesize: Math.round(duration * (height ? height * 900 : 16000)),
+  filePath: `/mock/${i}.mp4`,
+  thumbnailPath: thumb(i, kinds[i % kinds.length]),
+  subtitles: i % 3 === 0 ? [{ lang: "id", path: "" }, { lang: "en", path: "" }] : [],
+  audioOnly: height === 0,
+  uploadDate: null,
+  downloadedAt: now - ago * DAY,
+  lastPosition: [0, 2, 4, 7].includes(i) ? duration * [0.42, 0.18, 0.65, 0.3][[0, 2, 4, 7].indexOf(i)] : 0,
+  lastPlayedAt: [0, 2, 4, 7].includes(i) ? now - (i + 1) * 3600000 : null,
+  favorite: [1, 4, 7, 10].includes(i),
+  collectionIds: i % 4 === 0 ? [1] : i % 3 === 0 ? [2] : [],
+}));
+
+let collections: Omit<Collection, "videoCount" | "coverPath">[] = [
+  { id: 1, name: "Petualangan Alam", createdAt: now - 10 * DAY },
+  { id: 2, name: "Teman Kerja & Fokus", createdAt: now - 5 * DAY },
+  { id: 3, name: "Belajar Ngoding", createdAt: now - 2 * DAY },
+];
+videos[1].collectionIds.push(3);
+videos[6].collectionIds.push(3);
+
+let settings: Settings = {
+  downloadDir: "/Users/kamu/Movies/TontonanKu",
+  defaultQuality: "best",
+  maxParallel: 2,
+  theme: "dark",
+  autoplayNext: true,
+};
+
+const jobListeners = new Set<(j: DownloadJob) => void>();
+const removedListeners = new Set<(ids: string[]) => void>();
+const libListeners = new Set<() => void>();
+
+function job(partial: Partial<DownloadJob>): DownloadJob {
+  return {
+    id: crypto.randomUUID(),
+    url: "https://www.youtube.com/watch?v=x",
+    videoId: crypto.randomUUID(),
+    title: "Video",
+    quality: "best",
+    status: "queued",
+    stage: "Menunggu giliran",
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    speed: null,
+    eta: null,
+    part: 0,
+    error: null,
+    createdAt: Date.now(),
+    finishedAt: null,
+    ...partial,
+  };
+}
+
+let jobs: DownloadJob[] = [
+  job({ title: "Festival Lampion Waisak di Borobudur 2026", status: "running", stage: "Mengunduh", progress: 62, downloadedBytes: 412e6, totalBytes: 664e6, speed: 8.4e6, eta: 31, part: 1 }),
+  job({ title: "Panduan Lengkap Fotografi Ponsel", status: "running", stage: "Mengunduh bagian 2", progress: 18, downloadedBytes: 9.1e6, totalBytes: 50e6, speed: 3.2e6, eta: 13, part: 2, quality: "1080p" }),
+  job({ title: "Musik Gamelan Jawa — Kompilasi Santai", quality: "audio" }),
+  job({ title: "Video yang sudah dihapus pemiliknya", status: "failed", stage: "Gagal", error: { kind: "ytdlp", message: "Video tidak tersedia (mungkin dihapus atau dibatasi wilayah)." } }),
+  job({ title: "Wisata Kuliner Malam di Yogyakarta", status: "completed", stage: "Selesai", progress: 100, totalBytes: 812e6, downloadedBytes: 812e6, finishedAt: Date.now() - 600000 }),
+];
+
+// Simulasi progress agar antrean terlihat hidup.
+setInterval(() => {
+  for (const j of jobs) {
+    if (j.status !== "running" || !j.totalBytes) continue;
+    j.downloadedBytes = Math.min(j.totalBytes, j.downloadedBytes + (j.speed ?? 0) * 0.5 * (0.7 + Math.random() * 0.6));
+    j.progress = (j.downloadedBytes / j.totalBytes) * 100;
+    j.eta = Math.max(0, Math.round((j.totalBytes - j.downloadedBytes) / (j.speed || 1)));
+    if (j.progress >= 100) j.progress = 99.5;
+    jobListeners.forEach((cb) => cb({ ...j }));
+  }
+}, 500);
+
+const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+
+export function createMockBackend(): Backend {
+  const withCollections = (): Collection[] =>
+    collections.map((c) => {
+      const items = videos.filter((v) => v.collectionIds.includes(c.id));
+      return { ...c, videoCount: items.length, coverPath: items[0]?.thumbnailPath ?? null };
+    });
+
+  return {
+    async addDownload(url, quality) {
+      await delay(700);
+      if (!/^https?:\/\/[^\s/]+\.[^\s]+/.test(url.trim())) {
+        throw { kind: "invalid_url", message: "Alamat harus diawali dengan https://" };
+      }
+      const j = job({ url, title: "Video baru dari tautan", quality: quality ?? settings.defaultQuality });
+      jobs.push(j);
+      jobListeners.forEach((cb) => cb(j));
+      return { added: [j], skipped: [] };
+    },
+    listDownloads: async () => jobs.map((j) => ({ ...j })),
+    async cancelDownload(id) {
+      const j = jobs.find((x) => x.id === id);
+      if (j) Object.assign(j, { status: "canceled", stage: "Dibatalkan", speed: null, eta: null });
+      if (j) jobListeners.forEach((cb) => cb({ ...j }));
+    },
+    async retryDownload(id) {
+      const j = jobs.find((x) => x.id === id);
+      if (j) Object.assign(j, { status: "queued", stage: "Menunggu giliran", error: null, progress: 0 });
+      if (j) jobListeners.forEach((cb) => cb({ ...j }));
+    },
+    async clearFinishedDownloads() {
+      const removed = jobs.filter((j) => ["completed", "failed", "canceled"].includes(j.status)).map((j) => j.id);
+      jobs = jobs.filter((j) => !removed.includes(j.id));
+      removedListeners.forEach((cb) => cb(removed));
+    },
+    async listVideos(q) {
+      await delay(40);
+      let list = videos.slice();
+      const s = q.search?.trim().toLowerCase();
+      if (s) list = list.filter((v) => v.title.toLowerCase().includes(s) || v.channel.toLowerCase().includes(s));
+      if (q.channel) list = list.filter((v) => v.channel === q.channel);
+      if (q.favoritesOnly) list = list.filter((v) => v.favorite);
+      if (q.collectionId != null) list = list.filter((v) => v.collectionIds.includes(q.collectionId!));
+      const sorters = {
+        newest: (a: Video, b: Video) => b.downloadedAt - a.downloadedAt,
+        title: (a: Video, b: Video) => a.title.localeCompare(b.title, "id"),
+        duration: (a: Video, b: Video) => b.duration - a.duration,
+        recently_played: (a: Video, b: Video) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0),
+      };
+      return list.sort(sorters[q.sort ?? "newest"]).map((v) => ({ ...v }));
+    },
+    async getVideo(id) {
+      const v = videos.find((x) => x.id === id);
+      if (!v) throw { kind: "not_found", message: "Video tidak ditemukan" };
+      return { ...v };
+    },
+    listChannels: async () => [...new Set(videos.map((v) => v.channel))].sort((a, b) => a.localeCompare(b, "id")),
+    async setFavorite(id, favorite) {
+      const v = videos.find((x) => x.id === id);
+      if (v) v.favorite = favorite;
+    },
+    async savePosition(id, position) {
+      const v = videos.find((x) => x.id === id);
+      if (v) Object.assign(v, { lastPosition: position, lastPlayedAt: Date.now() });
+    },
+    async deleteVideo(id) {
+      videos = videos.filter((v) => v.id !== id);
+      libListeners.forEach((cb) => cb());
+    },
+    listCollections: async () => withCollections(),
+    async createCollection(name) {
+      const id = Math.max(0, ...collections.map((c) => c.id)) + 1;
+      collections.unshift({ id, name, createdAt: Date.now() });
+      return id;
+    },
+    async renameCollection(id, name) {
+      const c = collections.find((x) => x.id === id);
+      if (c) c.name = name;
+    },
+    async deleteCollection(id) {
+      collections = collections.filter((c) => c.id !== id);
+      videos.forEach((v) => (v.collectionIds = v.collectionIds.filter((x) => x !== id)));
+    },
+    async setInCollection(cid, vid, present) {
+      const v = videos.find((x) => x.id === vid);
+      if (!v) return;
+      v.collectionIds = present ? [...new Set([...v.collectionIds, cid])] : v.collectionIds.filter((x) => x !== cid);
+    },
+    getSettings: async () => ({ ...settings }),
+    async updateSettings(s) {
+      settings = { ...s, maxParallel: Math.min(6, Math.max(1, s.maxParallel)) };
+      return { ...settings };
+    },
+    toolInfo: async () => ({ ytdlpVersion: "2026.12.01", ffmpegFound: true, denoFound: true }),
+    async updateYtdlp() {
+      await delay(1200);
+      return "yt-dlp sudah versi terbaru (2026.12.01).";
+    },
+    pickFolder: async () => null,
+    setFullscreen: async (on) => {
+      if (on) await document.documentElement.requestFullscreen?.();
+      else if (document.fullscreenElement) await document.exitFullscreen();
+    },
+    isFullscreen: async () => !!document.fullscreenElement,
+    fileSrc: (p) => (p && (p.startsWith("data:") || p.startsWith("blob:")) ? p : undefined),
+    onJob: async (cb) => (jobListeners.add(cb), () => jobListeners.delete(cb)),
+    onJobsRemoved: async (cb) => (removedListeners.add(cb), () => removedListeners.delete(cb)),
+    onLibraryChanged: async (cb) => (libListeners.add(cb), () => libListeners.delete(cb)),
+  };
+}

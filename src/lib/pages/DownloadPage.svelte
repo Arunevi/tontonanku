@@ -1,0 +1,229 @@
+<script lang="ts">
+  import {
+    CircleAlert,
+    CircleCheck,
+    ClipboardPaste,
+    Clock,
+    Download,
+    HardDrive,
+    Link2,
+    LoaderCircle,
+    Music,
+    RotateCcw,
+    Trash2,
+    X,
+  } from "@lucide/svelte";
+  import { flip } from "svelte/animate";
+  import { fly } from "svelte/transition";
+  import { api } from "../api";
+  import { errorTitle, formatBytes, formatEta, formatSpeed, qualityLabels, toAppError } from "../format";
+  import { store } from "../store.svelte";
+  import type { AppError, DownloadJob, Quality } from "../types";
+  import Segmented from "../components/Segmented.svelte";
+
+  let url = $state("");
+  let quality = $state<Quality>(store.settings?.defaultQuality ?? "best");
+  let busy = $state(false);
+  let inputError = $state<AppError | null>(null);
+
+  const qualityOptions = (Object.keys(qualityLabels) as Quality[]).map((q) => ({ value: q, label: qualityLabels[q] }));
+
+  const order: Record<DownloadJob["status"], number> = { running: 0, processing: 0, queued: 1, failed: 2, canceled: 3, completed: 4 };
+  const jobs = $derived(
+    store.downloads.slice().sort((a, b) => order[a.status] - order[b.status] || a.createdAt - b.createdAt),
+  );
+  const stats = $derived({
+    active: store.downloads.filter((j) => j.status === "running" || j.status === "processing").length,
+    queued: store.downloads.filter((j) => j.status === "queued").length,
+    done: store.downloads.filter((j) => j.status === "completed").length,
+  });
+  const hasFinished = $derived(store.downloads.some((j) => ["completed", "failed", "canceled"].includes(j.status)));
+
+  async function submit(e?: SubmitEvent) {
+    e?.preventDefault();
+    inputError = null;
+    const value = url.trim();
+    if (!value) {
+      inputError = { kind: "invalid_url", message: "Tempelkan alamat video atau playlist terlebih dulu." };
+      return;
+    }
+    busy = true;
+    try {
+      const res = await api.addDownload(value, quality);
+      url = "";
+      if (res.added.length > 1) {
+        store.toast({ tone: "success", title: `${res.added.length} video masuk antrean`, message: "Playlist berhasil dibaca." });
+      } else if (res.added.length === 1) {
+        store.toast({ tone: "success", title: "Masuk antrean", message: res.added[0].title });
+      }
+      if (res.skipped.length) {
+        store.toast({
+          tone: "info",
+          title: `${res.skipped.length} video dilewati`,
+          message: "Sudah ada di galeri atau sedang diunduh.",
+        });
+      }
+    } catch (err) {
+      inputError = toAppError(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function paste() {
+    try {
+      url = (await navigator.clipboard.readText()).trim();
+      inputError = null;
+    } catch {
+      store.toast({ tone: "info", title: "Tidak bisa membaca clipboard", message: "Tempel manual dengan ⌘V." });
+    }
+  }
+
+  async function act(fn: () => Promise<void>) {
+    try {
+      await fn();
+    } catch (e) {
+      store.error(e);
+    }
+  }
+</script>
+
+<header class="pt-4">
+  <h1 class="page-title">Unduh</h1>
+  <p class="mt-1 text-sm text-muted">Tempel tautan video atau playlist. Hasilnya tersimpan di perangkatmu dan bisa diputar tanpa internet.</p>
+</header>
+
+<form class="card relative mt-8 overflow-hidden p-6" onsubmit={submit}>
+  <div class="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-accent/20 blur-3xl"></div>
+  <div class="relative flex gap-3">
+    <div class="relative flex-1">
+      <Link2 class="pointer-events-none absolute left-4 top-1/2 size-[18px] -translate-y-1/2 text-muted" />
+      <input
+        class="input h-13 pl-11 pr-28 text-[15px] {inputError ? '!border-accent/70 !ring-accent/15 ring-4' : ''}"
+        placeholder="https://www.youtube.com/watch?v=…"
+        bind:value={url}
+        oninput={() => (inputError = null)}
+        disabled={busy}
+        spellcheck="false"
+        autocomplete="off"
+      />
+      <button type="button" class="btn-ghost absolute right-1.5 top-1/2 h-10 -translate-y-1/2 px-3 text-xs text-muted" onclick={paste}>
+        <ClipboardPaste class="size-4" /> Tempel
+      </button>
+    </div>
+    <button class="btn-primary h-13 px-7 text-[15px]" type="submit" disabled={busy}>
+      {#if busy}
+        <LoaderCircle class="size-4 animate-spin" /> Membaca tautan…
+      {:else}
+        <Download class="size-4" /> Unduh
+      {/if}
+    </button>
+  </div>
+
+  {#if inputError}
+    <div class="relative mt-3 flex items-start gap-2 text-sm text-accent" transition:fly={{ y: -4, duration: 200 }}>
+      <CircleAlert class="mt-0.5 size-4 shrink-0" />
+      <p><span class="font-semibold">{errorTitle(inputError)}.</span> {inputError.message}</p>
+    </div>
+  {/if}
+
+  <div class="relative mt-5 flex items-center gap-4">
+    <span class="text-[13px] text-muted">Kualitas</span>
+    <Segmented options={qualityOptions} value={quality} onchange={(q) => (quality = q)} />
+    <span class="ml-auto text-xs text-muted">Video diutamakan H.264 + AAC (MP4) agar lancar diputar.</span>
+  </div>
+</form>
+
+<section class="mt-10">
+  <div class="flex items-center gap-6">
+    <h2 class="font-display text-lg font-semibold">Antrean</h2>
+    <div class="flex gap-4 text-xs text-muted">
+      <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-accent"></span>{stats.active} berjalan</span>
+      <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-amber-400"></span>{stats.queued} menunggu</span>
+      <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-emerald-500"></span>{stats.done} selesai</span>
+    </div>
+    {#if hasFinished}
+      <button class="btn-ghost ml-auto h-8 px-3 text-xs text-muted" onclick={() => act(() => api.clearFinishedDownloads())}>
+        <Trash2 class="size-3.5" /> Bersihkan yang selesai
+      </button>
+    {/if}
+  </div>
+
+  {#if jobs.length === 0}
+    <div class="mt-4 flex flex-col items-center rounded-2xl border border-dashed border-line py-14 text-center">
+      <HardDrive class="size-8 text-muted/60" />
+      <p class="mt-3 text-sm text-muted">Belum ada unduhan. Tautan yang kamu tempel akan muncul di sini.</p>
+    </div>
+  {:else}
+    <ul class="mt-4 flex flex-col gap-3">
+      {#each jobs as job (job.id)}
+        {const running = $derived(job.status === "running" || job.status === "processing")}
+        <li class="card flex items-center gap-4 p-4" animate:flip={{ duration: 300 }} in:fly={{ y: 8, duration: 250 }}>
+          <div
+            class="grid size-11 shrink-0 place-items-center rounded-xl
+              {job.status === 'failed'
+              ? 'bg-accent-soft text-accent'
+              : job.status === 'completed'
+                ? 'bg-emerald-500/12 text-emerald-500'
+                : 'bg-fg/5 text-muted'}"
+          >
+            {#if job.status === "failed"}<CircleAlert class="size-5" />
+            {:else if job.status === "completed"}<CircleCheck class="size-5" />
+            {:else if job.status === "queued"}<Clock class="size-5" />
+            {:else if job.quality === "audio"}<Music class="size-5" />
+            {:else}<LoaderCircle class="size-5 animate-spin text-accent" />{/if}
+          </div>
+
+          <div class="min-w-0 flex-1">
+            <div class="flex items-baseline gap-3">
+              <p class="truncate text-sm font-semibold">{job.title}</p>
+              <span class="shrink-0 rounded-md bg-fg/5 px-1.5 py-0.5 text-[10px] font-semibold text-muted">{qualityLabels[job.quality]}</span>
+            </div>
+
+            {#if job.status === "failed" && job.error}
+              <p class="mt-1 truncate text-[13px] text-accent" title={job.error.message}>
+                <span class="font-semibold">{errorTitle(job.error)}:</span> {job.error.message}
+              </p>
+            {:else}
+              <div class="mt-2 flex items-center gap-3">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-fg/8">
+                  <div
+                    class="relative h-full rounded-full transition-[width] duration-500 ease-out-soft
+                      {job.status === 'completed' ? 'bg-emerald-500' : job.status === 'canceled' ? 'bg-muted/40' : 'bg-accent'}"
+                    style="width: {job.status === 'queued' ? 0 : job.progress}%"
+                  >
+                    {#if running}<div class="progress-stripes absolute inset-0"></div>{/if}
+                  </div>
+                </div>
+                <span class="w-12 text-right text-xs font-semibold tabular-nums">{job.status === "queued" ? "" : `${Math.floor(job.progress)}%`}</span>
+              </div>
+              <div class="mt-1.5 flex gap-4 text-xs text-muted tabular-nums">
+                <span>{job.stage}</span>
+                {#if job.status === "running"}
+                  <span>{formatBytes(job.downloadedBytes)}{job.totalBytes ? ` / ${formatBytes(job.totalBytes)}` : ""}</span>
+                  <span>{formatSpeed(job.speed)}</span>
+                  <span>sisa {formatEta(job.eta)}</span>
+                {:else if job.status === "completed" && job.totalBytes}
+                  <span>{formatBytes(job.totalBytes)}</span>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          <div class="flex shrink-0 gap-1">
+            {#if job.status === "failed" || job.status === "canceled"}
+              <button class="btn-soft h-9 px-3 text-xs" onclick={() => act(() => api.retryDownload(job.id))}>
+                <RotateCcw class="size-3.5" /> Coba lagi
+              </button>
+            {/if}
+            {#if running || job.status === "queued"}
+              <button class="btn-ghost h-9 px-3 text-xs text-muted hover:text-accent" onclick={() => act(() => api.cancelDownload(job.id))}>
+                <X class="size-3.5" /> Batal
+              </button>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
