@@ -6,6 +6,7 @@
     CircleStop,
     ClipboardPaste,
     Clock,
+    Captions,
     Copy,
     Download,
     HardDrive,
@@ -21,19 +22,27 @@
   import { fly } from "svelte/transition";
   import { api } from "../api";
   import { copyText, errorReport } from "../clipboard";
-  import { errorTitle, formatBytes, formatEta, formatSpeed, qualityLabels, toAppError } from "../format";
+  import { errorTitle, formatBytes, formatEta, formatRelative, formatSpeed, qualityChoices, qualityLabel, subtitleLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
   import type { AppError, DownloadJob, Entry, InspectResult, Quality } from "../types";
-  import Segmented from "../components/Segmented.svelte";
   import PlaylistDialog from "../components/PlaylistDialog.svelte";
+  import ResolutionDialog from "../components/ResolutionDialog.svelte";
 
   let url = $state("");
-  let quality = $state<Quality>(store.settings?.defaultQuality ?? "best");
+  /** Kualitas yang dipilih di form; boleh lebih dari satu. */
+  let qualities = $state<Quality[]>([store.settings?.defaultQuality ?? "best"]);
   let busy = $state(false);
   let inputError = $state<AppError | null>(null);
   let playlist = $state<InspectResult | null>(null);
+  let single = $state<InspectResult | null>(null);
 
-  const qualityOptions = (Object.keys(qualityLabels) as Quality[]).map((q) => ({ value: q, label: qualityLabels[q] }));
+  function toggleQuality(q: Quality) {
+    if (qualities.includes(q)) {
+      if (qualities.length > 1) qualities = qualities.filter((x) => x !== q);
+    } else {
+      qualities = [...qualities, q];
+    }
+  }
 
   const order: Record<DownloadJob["status"], number> = { running: 0, processing: 0, queued: 1, failed: 2, canceled: 3, completed: 4 };
   const jobs = $derived(
@@ -61,12 +70,8 @@
         playlist = info;
         return;
       }
-      if (info.existingIds.length) {
-        store.toast({ tone: "info", title: "Video sudah ada", message: "Video ini sudah ada di galeri atau sedang diunduh." });
-        url = "";
-        return;
-      }
-      await enqueue(info.entries);
+      // Video tunggal: tampilkan resolusi yang tersedia (termasuk yang sudah diunduh).
+      single = info;
     } catch (err) {
       inputError = toAppError(err);
     } finally {
@@ -74,13 +79,14 @@
     }
   }
 
-  async function enqueue(entries: Entry[]) {
+  async function enqueue(entries: Entry[], chosen: Quality[] = qualities) {
     playlist = null;
+    single = null;
     try {
-      const res = await api.addDownloads(entries, quality);
+      const res = await api.addDownloads(entries, chosen);
       url = "";
       if (res.added.length > 1) {
-        store.toast({ tone: "success", title: `${res.added.length} video masuk antrean` });
+        store.toast({ tone: "success", title: `${res.added.length} unduhan masuk antrean` });
       } else if (res.added.length === 1) {
         store.toast({ tone: "success", title: "Masuk antrean", message: res.added[0].title });
       }
@@ -88,7 +94,7 @@
         store.toast({
           tone: "info",
           title: `${res.skipped.length} video dilewati`,
-          message: "Sudah ada di galeri atau sedang diunduh.",
+          message: "Kualitas itu sudah ada di galeri atau sedang diunduh.",
         });
       }
     } catch (err) {
@@ -172,10 +178,14 @@
     </div>
   {/if}
 
-  <div class="relative mt-5 flex items-center gap-4">
-    <span class="text-[13px] text-muted">Kualitas</span>
-    <Segmented options={qualityOptions} value={quality} onchange={(q) => (quality = q)} />
-    <span class="ml-auto text-xs text-muted">Video diutamakan H.264 + AAC (MP4) agar lancar diputar.</span>
+  <div class="relative mt-5 flex flex-wrap items-center gap-2">
+    <span class="mr-2 text-[13px] text-muted">Kualitas</span>
+    {#each qualityChoices as q (q)}
+      <button type="button" class={qualities.includes(q) ? "chip-active" : "chip"} aria-pressed={qualities.includes(q)} onclick={() => toggleQuality(q)}>
+        {#if qualities.includes(q)}<Check class="size-3.5" />{/if}{qualityLabel(q)}
+      </button>
+    {/each}
+    <span class="ml-auto text-xs text-muted">Bisa pilih lebih dari satu. Video diutamakan H.264 + AAC (MP4).</span>
   </div>
 </form>
 
@@ -229,7 +239,7 @@
           <div class="min-w-0 flex-1">
             <div class="flex items-baseline gap-3">
               <p class="truncate text-sm font-semibold">{job.title}</p>
-              <span class="shrink-0 rounded-md bg-fg/5 px-1.5 py-0.5 text-[10px] font-semibold text-muted">{qualityLabels[job.quality]}</span>
+              <span class="shrink-0 rounded-md bg-fg/5 px-1.5 py-0.5 text-[10px] font-semibold text-muted">{qualityLabel(job.quality)}</span>
             </div>
 
             {#if job.status === "failed" && job.error}
@@ -288,6 +298,58 @@
   {/if}
 </section>
 
+{#if store.subtitleJobs.length}
+  <section class="mt-10">
+    <div class="flex items-center gap-3">
+      <h2 class="font-display text-lg font-semibold">Antrean subtitle</h2>
+      <span class="text-xs text-muted">Subtitle yang gagal diunduh dicoba lagi otomatis.</span>
+    </div>
+    <ul class="mt-4 flex flex-col gap-2">
+      {#each store.subtitleJobs as sj (sj.videoId + sj.langs)}
+        <li class="card flex items-center gap-4 px-4 py-3">
+          <div class="grid size-9 shrink-0 place-items-center rounded-xl bg-fg/5 text-muted">
+            {#if sj.status === "running"}<LoaderCircle class="size-4 animate-spin text-accent" />{:else}<Captions class="size-4" />{/if}
+          </div>
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-sm font-semibold">{sj.title}</p>
+            <p class="truncate text-xs text-muted">
+              {sj.langs.split(",").map(subtitleLabel).join(", ")} ·
+              {#if sj.status === "running"}
+                sedang dicoba
+              {:else if sj.nextAttemptAt > Date.now() + 365 * 86400000}
+                tidak dicoba otomatis lagi{sj.lastError ? `: ${sj.lastError}` : ""}
+              {:else}
+                dicoba lagi {formatRelative(sj.nextAttemptAt)}{sj.attempts ? ` (percobaan ke-${sj.attempts + 1})` : ""}
+              {/if}
+            </p>
+          </div>
+          <button
+            class="btn-soft h-8 px-3 text-xs"
+            disabled={sj.status === "running"}
+            onclick={() => act(() => api.retrySubtitleJob(sj.videoId, sj.langs))}
+          >
+            <RotateCcw class="size-3.5" /> Coba sekarang
+          </button>
+          <button class="icon-btn size-8 hover:text-accent" onclick={() => act(() => api.removeSubtitleJob(sj.videoId, sj.langs))} aria-label="Hapus dari antrean">
+            <X class="size-4" />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
+
 {#if playlist}
-  <PlaylistDialog result={playlist} onconfirm={enqueue} onclose={() => (playlist = null)} />
+  <PlaylistDialog result={playlist} onconfirm={(e) => enqueue(e)} onclose={() => (playlist = null)} />
+{/if}
+{#if single && single.entries[0]}
+  {const entry = $derived(single.entries[0])}
+  <ResolutionDialog
+    {entry}
+    downloaded={single.downloaded[entry.id] ?? []}
+    queued={single.queued[entry.id] ?? []}
+    preselect={qualities}
+    onconfirm={(chosen) => enqueue([entry], chosen)}
+    onclose={() => (single = null)}
+  />
 {/if}

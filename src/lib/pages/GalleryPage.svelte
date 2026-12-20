@@ -204,6 +204,7 @@
         onfavorite={() => store.toggleFavorite(v)}
         oncollect={() => (collecting = v)}
         ondelete={() => (deleting = v)}
+        oninspect={() => (store.inspecting = v)}
       />
     {/each}
   </div>

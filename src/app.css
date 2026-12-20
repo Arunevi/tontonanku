@@ -153,6 +153,15 @@ textarea {
   animation: shimmer 1.6s linear infinite;
 }
 
+/* Subtitle bergaya YouTube: teks putih di atas kotak gelap transparan. */
+video::cue {
+  background: rgb(8 8 8 / 0.75);
+  color: #fff;
+  font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  font-size: clamp(16px, 2.4vw, 30px);
+  line-height: 1.35;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

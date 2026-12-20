@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { EllipsisVertical, FolderPlus, Heart, Music, Play, Trash2 } from "@lucide/svelte";
+  import { EllipsisVertical, FolderPlus, Heart, Info, Music, Play, Trash2 } from "@lucide/svelte";
   import { api } from "../api";
   import { formatBytes, formatDuration, formatRelative, resolutionLabel } from "../format";
   import type { Video } from "../types";
@@ -10,12 +10,14 @@
     onfavorite,
     oncollect,
     ondelete,
+    oninspect,
   }: {
     video: Video;
     onplay: () => void;
     onfavorite: () => void;
     oncollect: () => void;
     ondelete: () => void;
+    oninspect: () => void;
   } = $props();
 
   let hovering = $state(false);
@@ -28,6 +30,9 @@
   const src = $derived(api.fileSrc(video.filePath));
   const watched = $derived(video.duration > 0 ? Math.min(100, (video.lastPosition / video.duration) * 100) : 0);
   const res = $derived(resolutionLabel(video.height, video.audioOnly));
+  /** Jumlah berkas lain (resolusi tambahan / audio) dan total ukuran semua berkas. */
+  const extraFiles = $derived(Math.max(0, (video.files?.length ?? 1) - 1));
+  const totalSize = $derived(video.files?.length ? video.files.reduce((s, f) => s + f.filesize, 0) : video.filesize);
 
   function enter() {
     hovering = true;
@@ -103,7 +108,9 @@
 
     <div class="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
       {#if res}
-        <span class="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white backdrop-blur">{res}</span>
+        <span class="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white backdrop-blur" title={video.files?.map((f) => f.label).join(", ")}>
+          {res}{extraFiles ? ` +${extraFiles}` : ""}
+        </span>
       {/if}
       <span class="rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white backdrop-blur">
         {formatDuration(video.duration)}
@@ -131,7 +138,7 @@
     <div class="min-w-0 flex-1">
       <p class="line-clamp-2 text-[14px] font-semibold leading-snug text-fg" title={video.title}>{video.title}</p>
       <p class="mt-1 truncate text-[12.5px] text-muted">
-        {video.channel || "Tanpa kanal"} · {formatRelative(video.downloadedAt)} · {formatBytes(video.filesize, 0)}
+        {video.channel || "Tanpa kanal"} · {formatRelative(video.downloadedAt)} · {formatBytes(totalSize, 0)}
       </p>
     </div>
     <div class="relative">
@@ -144,6 +151,13 @@
       </button>
       {#if menuOpen}
         <div class="absolute right-0 top-9 z-30 w-52 overflow-hidden rounded-xl border border-line bg-elevated p-1 shadow-card animate-fade-up">
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
+            onclick={() => {
+              menuOpen = false;
+              oninspect();
+            }}><Info class="size-4 text-muted" /> Detail berkas</button
+          >
           <button
             class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
             onclick={() => {

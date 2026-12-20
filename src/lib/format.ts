@@ -48,12 +48,21 @@ export function resolutionLabel(height: number | null | undefined, audioOnly = f
   return `${height}p`;
 }
 
-export const qualityLabels: Record<Quality, string> = {
-  best: "Terbaik",
-  "1080p": "1080p",
-  "720p": "720p",
-  audio: "Audio saja",
-};
+/** Pilihan kualitas umum (dipakai di Pengaturan dan form Unduh). */
+export const qualityChoices: Quality[] = ["best", "1080p", "720p", "480p", "360p", "audio"];
+
+export function qualityLabel(q: string): string {
+  if (q === "best") return "Terbaik";
+  if (q === "audio") return "Audio saja";
+  return q;
+}
+
+/** Urutan tampilan: resolusi tertinggi dulu, audio terakhir. */
+export function qualityRank(q: string): number {
+  if (q === "best") return 100000;
+  if (q === "audio") return -1;
+  return parseInt(q, 10) || 0;
+}
 
 const errorTitles: Record<ErrorKind, string> = {
   invalid_url: "URL tidak valid",

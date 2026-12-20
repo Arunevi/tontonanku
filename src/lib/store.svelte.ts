@@ -2,7 +2,7 @@
 import { api } from "./api";
 import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
-import type { Collection, DownloadJob, Settings, SortBy, Video } from "./types";
+import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, UpdateInfo, Video } from "./types";
 
 export type Route = "gallery" | "downloads" | "collections" | "settings";
 
@@ -39,8 +39,15 @@ class AppStore {
     collectionId: null,
     sort: "newest",
   });
-  /** Video yang sedang diputar, beserta antrean "berikutnya". */
-  player = $state<{ video: Video; queue: Video[] } | null>(null);
+  /**
+   * Video yang sedang diputar, beserta antrean "berikutnya". `mode` "mini" berarti
+   * pemutar diperkecil di pojok dan tetap berputar sementara pengguna membuka menu lain.
+   */
+  player = $state<{ video: Video; queue: Video[]; mode: "full" | "mini" } | null>(null);
+  /** Video yang detail berkasnya sedang ditampilkan. */
+  inspecting = $state<Video | null>(null);
+  subtitleJobs = $state<SubtitleJob[]>([]);
+  update = $state<UpdateInfo | null>(null);
   toasts = $state<Toast[]>([]);
 
   activeDownloads = $derived(
@@ -96,6 +103,41 @@ class AppStore {
       this.downloads = this.downloads.filter((j) => !ids.includes(j.id));
     });
     await api.onLibraryChanged(() => this.bumpLibrary());
+    await api.onSubtitlesChanged(() => this.refreshSubtitleJobs());
+    this.refreshSubtitleJobs();
+    this.checkUpdateQuietly();
+  }
+
+  async refreshSubtitleJobs() {
+    try {
+      this.subtitleJobs = await api.listSubtitleJobs();
+    } catch {
+      /* abaikan */
+    }
+  }
+
+  /** Cek pembaruan sekali sehari saat aplikasi dibuka, tanpa mengganggu bila gagal. */
+  async checkUpdateQuietly() {
+    const last = Number(localStorage.getItem("ttk.updateCheckedAt") ?? 0);
+    if (Date.now() - last < 20 * 3600 * 1000) return;
+    try {
+      const info = await api.checkAppUpdate();
+      localStorage.setItem("ttk.updateCheckedAt", String(Date.now()));
+      this.update = info;
+      if (info.available && localStorage.getItem("ttk.updateDismissed") !== info.latest) {
+        this.toast(
+          {
+            tone: "info",
+            title: `TontonanKu ${info.latest} tersedia`,
+            message: `Versi kamu ${info.current}. Buka Pengaturan untuk memperbarui.`,
+            action: { label: "Lihat", run: () => (this.route = "settings") },
+          },
+          12000,
+        );
+      }
+    } catch {
+      /* offline atau belum ada rilis: diam saja */
+    }
   }
 
   async refreshMeta() {
@@ -142,7 +184,25 @@ class AppStore {
   }
 
   play(video: Video, queue: Video[] = []) {
-    this.player = { video, queue };
+    if (this.player && this.player.video.id === video.id) {
+      this.player.mode = "full";
+      return;
+    }
+    this.player = { video, queue, mode: "full" };
+  }
+
+  /** Perkecil pemutar; video/musik tetap berputar di latar belakang. */
+  minimizePlayer() {
+    if (this.player) this.player.mode = "mini";
+  }
+
+  expandPlayer() {
+    if (this.player) this.player.mode = "full";
+  }
+
+  stopPlayer() {
+    this.player = null;
+    this.libraryVersion++;
   }
 
   openCollection(id: number | null) {
