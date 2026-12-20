@@ -1,0 +1,460 @@
+//! Antrean unduhan. Menjalankan yt-dlp sebagai sidecar, membaca progress dari
+//! stdout baris per baris, lalu meneruskannya ke UI lewat event Tauri.
+
+pub mod ytdlp;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::ShellExt;
+
+use crate::error::{AppError, AppResult};
+use crate::library;
+use crate::state::AppState;
+pub use ytdlp::Quality;
+
+pub const EVENT_JOB: &str = "download://job";
+pub const EVENT_REMOVED: &str = "download://removed";
+
+/// Ruang kosong minimum sebelum unduhan dimulai.
+const MIN_FREE_BYTES: u64 = 300 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Processing,
+    Completed,
+    Failed,
+    Canceled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JobError {
+    pub kind: String,
+    pub message: String,
+}
+
+impl From<&AppError> for JobError {
+    fn from(e: &AppError) -> Self {
+        JobError { kind: e.kind().into(), message: e.to_string() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadJob {
+    pub id: String,
+    pub url: String,
+    pub video_id: String,
+    pub title: String,
+    pub quality: Quality,
+    pub status: JobStatus,
+    pub stage: String,
+    /// 0–100
+    pub progress: f64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    /// byte per detik
+    pub speed: Option<f64>,
+    /// detik
+    pub eta: Option<u64>,
+    /// Bagian ke-n yang sedang diunduh (video lalu audio).
+    pub part: u32,
+    pub error: Option<JobError>,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueResult {
+    pub added: Vec<DownloadJob>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Default)]
+struct Inner {
+    jobs: Vec<DownloadJob>,
+    children: HashMap<String, CommandChild>,
+    cancel_requested: std::collections::HashSet<String>,
+}
+
+#[derive(Default)]
+pub struct DownloadManager {
+    inner: Mutex<Inner>,
+}
+
+impl DownloadManager {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn list(&self) -> Vec<DownloadJob> {
+        self.lock().jobs.clone()
+    }
+
+    fn update<F: FnOnce(&mut DownloadJob)>(&self, app: &AppHandle, id: &str, f: F) {
+        let snapshot = {
+            let mut inner = self.lock();
+            let Some(job) = inner.jobs.iter_mut().find(|j| j.id == id) else { return };
+            f(job);
+            job.clone()
+        };
+        let _ = app.emit(EVENT_JOB, snapshot);
+    }
+
+    fn status_of(&self, id: &str) -> Option<JobStatus> {
+        self.lock().jobs.iter().find(|j| j.id == id).map(|j| j.status)
+    }
+}
+
+fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
+    app.state::<AppState>()
+}
+
+/// Membaca URL (video atau playlist), lalu menambahkan setiap video ke antrean.
+pub async fn enqueue(app: &AppHandle, raw_url: &str, quality: Quality) -> AppResult<EnqueueResult> {
+    let url = ytdlp::validate_url(raw_url)?;
+    let output = app
+        .shell()
+        .sidecar("yt-dlp")?
+        .args(ytdlp::expand_args(&url))
+        .output()
+        .await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let entries: Vec<_> = stdout.lines().filter_map(ytdlp::parse_entry).collect();
+    if entries.is_empty() {
+        let stderr: Vec<String> = String::from_utf8_lossy(&output.stderr).lines().map(String::from).collect();
+        return Err(if stderr.is_empty() {
+            AppError::YtDlp("Tidak ada video yang ditemukan di alamat ini.".into())
+        } else {
+            ytdlp::classify_error(&stderr)
+        });
+    }
+
+    let st = state(app);
+    let mut added = Vec::new();
+    let mut skipped = Vec::new();
+    {
+        let mut inner = st.downloads.lock();
+        for e in entries {
+            let in_queue = inner.jobs.iter().any(|j| {
+                j.video_id == e.id && !matches!(j.status, JobStatus::Failed | JobStatus::Canceled)
+            });
+            if in_queue || st.db.video_exists(&e.id).unwrap_or(false) {
+                skipped.push(e.title);
+                continue;
+            }
+            let job = DownloadJob {
+                id: uuid::Uuid::new_v4().to_string(),
+                url: e.url,
+                video_id: e.id,
+                title: e.title,
+                quality,
+                status: JobStatus::Queued,
+                stage: "Menunggu giliran".into(),
+                progress: 0.0,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                speed: None,
+                eta: None,
+                part: 0,
+                error: None,
+                created_at: crate::db::now_ms(),
+                finished_at: None,
+            };
+            inner.jobs.push(job.clone());
+            added.push(job);
+        }
+    }
+    for job in &added {
+        let _ = app.emit(EVENT_JOB, job);
+    }
+    pump(app);
+    Ok(EnqueueResult { added, skipped })
+}
+
+/// Memulai pekerjaan yang menunggu selama slot paralel masih tersedia.
+pub fn pump(app: &AppHandle) {
+    let st = state(app);
+    let max = st.settings().max_parallel.max(1) as usize;
+    let to_start: Vec<String> = {
+        let mut inner = st.downloads.lock();
+        let running = inner
+            .jobs
+            .iter()
+            .filter(|j| matches!(j.status, JobStatus::Running | JobStatus::Processing))
+            .count();
+        let free = max.saturating_sub(running);
+        let ids: Vec<String> = inner
+            .jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Queued)
+            .take(free)
+            .map(|j| j.id.clone())
+            .collect();
+        for job in inner.jobs.iter_mut().filter(|j| ids.contains(&j.id)) {
+            job.status = JobStatus::Running;
+            job.stage = "Memulai".into();
+        }
+        ids
+    };
+    for id in to_start {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = run_job(&app, &id).await;
+            finish_job(&app, &id, result);
+            pump(&app);
+        });
+    }
+}
+
+async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
+    let st = state(app);
+    let job = st
+        .downloads
+        .list()
+        .into_iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| AppError::NotFound("pekerjaan unduhan".into()))?;
+    st.downloads.update(app, id, |j| {
+        j.stage = "Mengambil info video".into();
+    });
+
+    let dir = PathBuf::from(&st.settings().download_dir);
+    std::fs::create_dir_all(&dir)?;
+    if let Ok(free) = fs4::available_space(&dir) {
+        if free < MIN_FREE_BYTES {
+            return Err(AppError::DiskFull(format!(
+                "Sisa ruang hanya {} MB di folder unduhan.",
+                free / 1024 / 1024
+            )));
+        }
+    }
+
+    let (mut rx, child) = app
+        .shell()
+        .sidecar("yt-dlp")?
+        .args(ytdlp::download_args(&job.url, &dir, job.quality))
+        .spawn()?;
+    st.downloads.lock().children.insert(id.to_string(), child);
+
+    let mut stderr_tail: Vec<String> = Vec::new();
+    let mut final_path: Option<PathBuf> = None;
+    let mut exit_code: Option<i32> = None;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_downloaded: u64 = 0;
+    let mut stdout_buf = String::new();
+    let mut stderr_buf = String::new();
+
+    while let Some(event) = rx.recv().await {
+        match event {
+            CommandEvent::Stdout(bytes) => {
+                stdout_buf.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = stdout_buf.find(['\n', '\r']) {
+                    let line: String = stdout_buf.drain(..=pos).collect();
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Some(p) = ytdlp::parse_progress(line) {
+                        let new_part = p.downloaded.unwrap_or(0) < last_downloaded;
+                        last_downloaded = p.downloaded.unwrap_or(0);
+                        // Batasi frekuensi event ke UI (~5x per detik).
+                        if last_emit.elapsed() < Duration::from_millis(200) && !p.finished && !new_part {
+                            continue;
+                        }
+                        last_emit = Instant::now();
+                        st.downloads.update(app, id, |j| {
+                            if new_part || j.part == 0 {
+                                j.part += 1;
+                            }
+                            j.status = JobStatus::Running;
+                            j.stage = if j.quality.is_audio() {
+                                "Mengunduh audio".into()
+                            } else if j.part > 1 {
+                                format!("Mengunduh bagian {}", j.part)
+                            } else {
+                                "Mengunduh".into()
+                            };
+                            j.downloaded_bytes = p.downloaded.unwrap_or(j.downloaded_bytes);
+                            j.total_bytes = p.total.or(j.total_bytes);
+                            j.speed = p.speed;
+                            j.eta = p.eta;
+                            if let Some(total) = j.total_bytes.filter(|t| *t > 0) {
+                                j.progress = (j.downloaded_bytes as f64 / total as f64 * 100.0).min(100.0);
+                            }
+                        });
+                    } else if let Some(stage) = ytdlp::parse_postprocess(line) {
+                        st.downloads.update(app, id, |j| {
+                            j.status = JobStatus::Processing;
+                            j.stage = stage;
+                            j.progress = 100.0;
+                            j.speed = None;
+                            j.eta = None;
+                        });
+                    } else if let Some(path) = ytdlp::parse_done(line) {
+                        final_path = Some(path);
+                    }
+                }
+            }
+            CommandEvent::Stderr(bytes) => {
+                stderr_buf.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = stderr_buf.find('\n') {
+                    let line: String = stderr_buf.drain(..=pos).collect();
+                    let line = line.trim().to_string();
+                    if !line.is_empty() {
+                        log::debug!("yt-dlp[{id}]: {line}");
+                        stderr_tail.push(line);
+                        if stderr_tail.len() > 40 {
+                            stderr_tail.remove(0);
+                        }
+                    }
+                }
+            }
+            CommandEvent::Error(err) => stderr_tail.push(err),
+            CommandEvent::Terminated(payload) => {
+                exit_code = payload.code;
+                break;
+            }
+            _ => {}
+        }
+    }
+    if !stdout_buf.trim().is_empty() {
+        if let Some(path) = ytdlp::parse_done(stdout_buf.trim()) {
+            final_path = Some(path);
+        }
+    }
+    if !stderr_buf.trim().is_empty() {
+        stderr_tail.push(stderr_buf.trim().to_string());
+    }
+
+    let was_canceled = {
+        let mut inner = st.downloads.lock();
+        inner.children.remove(id);
+        inner.cancel_requested.remove(id)
+    };
+    if was_canceled {
+        return Err(AppError::Other("Dibatalkan".into()));
+    }
+
+    match (exit_code, final_path) {
+        (Some(0), Some(path)) if path.exists() => {
+            let video = ytdlp::build_video(&path, &job.url, job.quality.is_audio())?;
+            st.db.upsert_video(&video)?;
+            library::allow_path(app, &path);
+            let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &video.id);
+            Ok(path)
+        }
+        (Some(0), _) => Err(AppError::YtDlp(
+            "Unduhan selesai tetapi berkas akhirnya tidak ditemukan.".into(),
+        )),
+        _ => Err(ytdlp::classify_error(&stderr_tail)),
+    }
+}
+
+fn finish_job(app: &AppHandle, id: &str, result: AppResult<PathBuf>) {
+    let st = state(app);
+    let canceled = st.downloads.status_of(id) == Some(JobStatus::Canceled);
+    st.downloads.update(app, id, |j| {
+        j.finished_at = Some(crate::db::now_ms());
+        j.speed = None;
+        j.eta = None;
+        match &result {
+            _ if canceled => {
+                j.status = JobStatus::Canceled;
+                j.stage = "Dibatalkan".into();
+            }
+            Ok(_) => {
+                j.status = JobStatus::Completed;
+                j.stage = "Selesai".into();
+                j.progress = 100.0;
+                j.error = None;
+            }
+            Err(e) => {
+                j.status = JobStatus::Failed;
+                j.stage = "Gagal".into();
+                j.error = Some(JobError::from(e));
+            }
+        }
+    });
+}
+
+pub fn cancel(app: &AppHandle, id: &str) -> AppResult<()> {
+    let st = state(app);
+    let child = {
+        let mut inner = st.downloads.lock();
+        let job = inner
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id)
+            .ok_or_else(|| AppError::NotFound("pekerjaan unduhan".into()))?;
+        if matches!(job.status, JobStatus::Completed | JobStatus::Failed | JobStatus::Canceled) {
+            return Ok(());
+        }
+        job.status = JobStatus::Canceled;
+        job.stage = "Dibatalkan".into();
+        job.speed = None;
+        job.eta = None;
+        let child = inner.children.remove(id);
+        if child.is_some() {
+            inner.cancel_requested.insert(id.to_string());
+        }
+        child
+    };
+    if let Some(child) = child {
+        let _ = child.kill();
+    }
+    if let Some(job) = st.downloads.list().into_iter().find(|j| j.id == id) {
+        let _ = app.emit(EVENT_JOB, job);
+    }
+    pump(app);
+    Ok(())
+}
+
+pub fn retry(app: &AppHandle, id: &str) -> AppResult<()> {
+    let st = state(app);
+    st.downloads.update(app, id, |j| {
+        if matches!(j.status, JobStatus::Failed | JobStatus::Canceled) {
+            j.status = JobStatus::Queued;
+            j.stage = "Menunggu giliran".into();
+            j.error = None;
+            j.progress = 0.0;
+            j.downloaded_bytes = 0;
+            j.part = 0;
+            j.finished_at = None;
+        }
+    });
+    pump(app);
+    Ok(())
+}
+
+/// Menghapus pekerjaan yang sudah selesai/batal/gagal dari daftar antrean.
+pub fn clear_finished(app: &AppHandle) {
+    let st = state(app);
+    let removed: Vec<String> = {
+        let mut inner = st.downloads.lock();
+        let (done, keep): (Vec<_>, Vec<_>) = inner.jobs.drain(..).partition(|j| {
+            matches!(j.status, JobStatus::Completed | JobStatus::Canceled | JobStatus::Failed)
+        });
+        inner.jobs = keep;
+        done.into_iter().map(|j| j.id).collect()
+    };
+    let _ = app.emit(EVENT_REMOVED, removed);
+}
+
+/// Mematikan semua proses yt-dlp yang masih berjalan (dipanggil saat keluar).
+pub fn shutdown(app: &AppHandle) {
+    let st = state(app);
+    let children: Vec<CommandChild> = st.downloads.lock().children.drain().map(|(_, c)| c).collect();
+    for child in children {
+        let _ = child.kill();
+    }
+}

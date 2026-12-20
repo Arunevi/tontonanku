@@ -1,0 +1,165 @@
+<script lang="ts">
+  import { EllipsisVertical, FolderPlus, Heart, Music, Play, Trash2 } from "@lucide/svelte";
+  import { api } from "../api";
+  import { formatBytes, formatDuration, formatRelative, resolutionLabel } from "../format";
+  import type { Video } from "../types";
+
+  let {
+    video,
+    onplay,
+    onfavorite,
+    oncollect,
+    ondelete,
+  }: {
+    video: Video;
+    onplay: () => void;
+    onfavorite: () => void;
+    oncollect: () => void;
+    ondelete: () => void;
+  } = $props();
+
+  let hovering = $state(false);
+  let previewing = $state(false);
+  let menuOpen = $state(false);
+  let videoEl = $state<HTMLVideoElement>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const thumb = $derived(api.fileSrc(video.thumbnailPath));
+  const src = $derived(api.fileSrc(video.filePath));
+  const watched = $derived(video.duration > 0 ? Math.min(100, (video.lastPosition / video.duration) * 100) : 0);
+  const res = $derived(resolutionLabel(video.height, video.audioOnly));
+
+  function enter() {
+    hovering = true;
+    if (video.audioOnly || !src) return;
+    // Preview singkat: putar tanpa suara dari ~20% durasi setelah jeda kecil.
+    timer = setTimeout(() => (previewing = true), 450);
+  }
+
+  function leave() {
+    hovering = false;
+    previewing = false;
+    clearTimeout(timer);
+  }
+
+  function onloaded() {
+    if (!videoEl) return;
+    videoEl.currentTime = Math.max(0, video.duration * 0.2);
+    videoEl.play().catch(() => {});
+  }
+</script>
+
+<div
+  class="group relative"
+  role="listitem"
+  onmouseenter={enter}
+  onmouseleave={() => {
+    leave();
+    menuOpen = false;
+  }}
+>
+  <button
+    class="relative block aspect-video w-full overflow-hidden rounded-2xl bg-sunken ring-1 ring-line transition-all duration-500 ease-out-soft
+      group-hover:-translate-y-1 group-hover:shadow-card group-hover:ring-accent/40"
+    onclick={onplay}
+    aria-label="Putar {video.title}"
+  >
+    {#if thumb}
+      <img
+        src={thumb}
+        alt=""
+        loading="lazy"
+        class="absolute inset-0 size-full object-cover transition-transform duration-700 ease-out-soft group-hover:scale-105"
+      />
+    {:else}
+      <div class="absolute inset-0 grid place-items-center bg-gradient-to-br from-accent/30 to-sunken">
+        <Music class="size-10 text-fg/40" />
+      </div>
+    {/if}
+
+    {#if previewing && src}
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video
+        bind:this={videoEl}
+        {src}
+        muted
+        playsinline
+        loop
+        preload="metadata"
+        onloadedmetadata={onloaded}
+        class="absolute inset-0 size-full object-cover animate-fade-up"
+      ></video>
+    {/if}
+
+    <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-80"></div>
+
+    <div
+      class="absolute inset-0 grid place-items-center opacity-0 transition-opacity duration-300 group-hover:opacity-100 {previewing ? '!opacity-0' : ''}"
+    >
+      <span class="grid size-14 place-items-center rounded-full bg-white/90 text-black shadow-xl backdrop-blur">
+        <Play class="ml-0.5 size-6 fill-current" />
+      </span>
+    </div>
+
+    <div class="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+      {#if res}
+        <span class="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white backdrop-blur">{res}</span>
+      {/if}
+      <span class="rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white backdrop-blur">
+        {formatDuration(video.duration)}
+      </span>
+    </div>
+
+    {#if watched > 1}
+      <div class="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+        <div class="h-full bg-accent" style="width: {watched}%"></div>
+      </div>
+    {/if}
+  </button>
+
+  <button
+    class="absolute left-2.5 top-2.5 grid size-8 place-items-center rounded-full backdrop-blur transition-all duration-200
+      {video.favorite ? 'bg-accent text-white' : 'bg-black/50 text-white opacity-0 group-hover:opacity-100 hover:bg-black/70'}"
+    onclick={onfavorite}
+    aria-label={video.favorite ? "Hapus dari favorit" : "Tambah ke favorit"}
+    aria-pressed={video.favorite}
+  >
+    <Heart class="size-4 {video.favorite ? 'fill-current' : ''}" />
+  </button>
+
+  <div class="mt-3 flex gap-2">
+    <div class="min-w-0 flex-1">
+      <p class="line-clamp-2 text-[14px] font-semibold leading-snug text-fg" title={video.title}>{video.title}</p>
+      <p class="mt-1 truncate text-[12.5px] text-muted">
+        {video.channel || "Tanpa kanal"} · {formatRelative(video.downloadedAt)} · {formatBytes(video.filesize, 0)}
+      </p>
+    </div>
+    <div class="relative">
+      <button
+        class="icon-btn size-8 opacity-0 transition-opacity group-hover:opacity-100 {menuOpen ? 'opacity-100' : ''}"
+        onclick={() => (menuOpen = !menuOpen)}
+        aria-label="Menu lainnya"
+      >
+        <EllipsisVertical class="size-4" />
+      </button>
+      {#if menuOpen}
+        <div class="absolute right-0 top-9 z-30 w-52 overflow-hidden rounded-xl border border-line bg-elevated p-1 shadow-card animate-fade-up">
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
+            onclick={() => {
+              menuOpen = false;
+              oncollect();
+            }}><FolderPlus class="size-4 text-muted" /> Simpan ke koleksi</button
+          >
+          <button
+            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] text-accent hover:bg-accent-soft"
+            onclick={() => {
+              menuOpen = false;
+              ondelete();
+            }}><Trash2 class="size-4" /> Hapus video</button
+          >
+        </div>
+      {/if}
+    </div>
+  </div>
+</div>

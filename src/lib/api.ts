@@ -1,0 +1,104 @@
+// Lapisan tipis di atas `invoke`. Di luar Tauri (mis. `npm run dev` di browser)
+// otomatis memakai backend tiruan supaya UI tetap bisa dikembangkan & difoto.
+import type {
+  Collection,
+  DownloadJob,
+  EnqueueResult,
+  Quality,
+  Settings,
+  ToolInfo,
+  Video,
+  VideoQuery,
+} from "./types";
+
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+type Unlisten = () => void;
+
+export interface Backend {
+  addDownload(url: string, quality?: Quality): Promise<EnqueueResult>;
+  listDownloads(): Promise<DownloadJob[]>;
+  cancelDownload(id: string): Promise<void>;
+  retryDownload(id: string): Promise<void>;
+  clearFinishedDownloads(): Promise<void>;
+  listVideos(query: VideoQuery): Promise<Video[]>;
+  getVideo(id: string): Promise<Video>;
+  listChannels(): Promise<string[]>;
+  setFavorite(id: string, favorite: boolean): Promise<void>;
+  savePosition(id: string, position: number): Promise<void>;
+  deleteVideo(id: string, deleteFiles: boolean): Promise<void>;
+  listCollections(): Promise<Collection[]>;
+  createCollection(name: string): Promise<number>;
+  renameCollection(id: number, name: string): Promise<void>;
+  deleteCollection(id: number): Promise<void>;
+  setInCollection(collectionId: number, videoId: string, present: boolean): Promise<void>;
+  getSettings(): Promise<Settings>;
+  updateSettings(settings: Settings): Promise<Settings>;
+  toolInfo(): Promise<ToolInfo>;
+  updateYtdlp(): Promise<string>;
+  pickFolder(current: string): Promise<string | null>;
+  setFullscreen(on: boolean): Promise<void>;
+  isFullscreen(): Promise<boolean>;
+  fileSrc(path: string | null | undefined): string | undefined;
+  onJob(cb: (job: DownloadJob) => void): Promise<Unlisten>;
+  onJobsRemoved(cb: (ids: string[]) => void): Promise<Unlisten>;
+  onLibraryChanged(cb: () => void): Promise<Unlisten>;
+}
+
+async function createTauriBackend(): Promise<Backend> {
+  const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const dialog = await import("@tauri-apps/plugin-dialog");
+
+  return {
+    addDownload: (url, quality) => invoke("add_download", { url, quality }),
+    listDownloads: () => invoke("list_downloads"),
+    cancelDownload: (id) => invoke("cancel_download", { id }),
+    retryDownload: (id) => invoke("retry_download", { id }),
+    clearFinishedDownloads: () => invoke("clear_finished_downloads"),
+    listVideos: (query) => invoke("list_videos", { query }),
+    getVideo: (id) => invoke("get_video", { id }),
+    listChannels: () => invoke("list_channels"),
+    setFavorite: (id, favorite) => invoke("set_favorite", { id, favorite }),
+    savePosition: (id, position) => invoke("save_position", { id, position }),
+    deleteVideo: (id, deleteFiles) => invoke("delete_video", { id, deleteFiles }),
+    listCollections: () => invoke("list_collections"),
+    createCollection: (name) => invoke("create_collection", { name }),
+    renameCollection: (id, name) => invoke("rename_collection", { id, name }),
+    deleteCollection: (id) => invoke("delete_collection", { id }),
+    setInCollection: (collectionId, videoId, present) =>
+      invoke("set_in_collection", { collectionId, videoId, present }),
+    getSettings: () => invoke("get_settings"),
+    updateSettings: (settings) => invoke("update_settings", { settings }),
+    toolInfo: () => invoke("tool_info"),
+    updateYtdlp: () => invoke("update_ytdlp"),
+    pickFolder: async (current) => {
+      const res = await dialog.open({ directory: true, defaultPath: current, title: "Pilih folder penyimpanan" });
+      return typeof res === "string" ? res : null;
+    },
+    setFullscreen: (on) => getCurrentWindow().setFullscreen(on),
+    isFullscreen: () => getCurrentWindow().isFullscreen(),
+    fileSrc: (path) => (path ? convertFileSrc(path) : undefined),
+    onJob: (cb) => listen<DownloadJob>("download://job", (e) => cb(e.payload)),
+    onJobsRemoved: (cb) => listen<string[]>("download://removed", (e) => cb(e.payload)),
+    onLibraryChanged: (cb) => listen("library://changed", () => cb()),
+  };
+}
+
+let backendPromise: Promise<Backend> | null = null;
+
+export function backend(): Promise<Backend> {
+  backendPromise ??= isTauri
+    ? createTauriBackend()
+    : import("./mock").then((m) => m.createMockBackend());
+  return backendPromise;
+}
+
+/** Diisi sekali saat aplikasi dimulai, supaya komponen bisa memanggil api secara sinkron. */
+export let api: Backend;
+
+export async function initApi(): Promise<Backend> {
+  api = await backend();
+  return api;
+}

@@ -1,0 +1,141 @@
+<script lang="ts">
+  import { CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Moon, RefreshCw, Sun } from "@lucide/svelte";
+  import { onMount } from "svelte";
+  import { api, isTauri } from "../api";
+  import { qualityLabels } from "../format";
+  import { store } from "../store.svelte";
+  import type { Quality, ToolInfo } from "../types";
+  import Segmented from "../components/Segmented.svelte";
+
+  let tools = $state<ToolInfo | null>(null);
+  let updating = $state(false);
+  let updateMessage = $state<{ ok: boolean; text: string } | null>(null);
+
+  const s = $derived(store.settings!);
+  const qualityOptions = (Object.keys(qualityLabels) as Quality[]).map((q) => ({ value: q, label: qualityLabels[q] }));
+
+  onMount(async () => {
+    tools = await api.toolInfo().catch(() => null);
+  });
+
+  async function pickFolder() {
+    try {
+      const dir = await api.pickFolder(s.downloadDir);
+      if (dir) await store.saveSettings({ downloadDir: dir });
+    } catch (e) {
+      store.error(e);
+    }
+  }
+
+  async function updateYtdlp() {
+    updating = true;
+    updateMessage = null;
+    try {
+      updateMessage = { ok: true, text: await api.updateYtdlp() };
+      tools = await api.toolInfo().catch(() => tools);
+    } catch (e) {
+      const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+      updateMessage = { ok: false, text: msg };
+    } finally {
+      updating = false;
+    }
+  }
+</script>
+
+{#snippet row(title: string, desc: string)}
+  <div class="min-w-0 flex-1">
+    <p class="text-sm font-semibold">{title}</p>
+    <p class="mt-0.5 text-[13px] text-muted">{desc}</p>
+  </div>
+{/snippet}
+
+<header class="pt-4">
+  <h1 class="page-title">Pengaturan</h1>
+  <p class="mt-1 text-sm text-muted">Semua data tersimpan di perangkat ini.</p>
+</header>
+
+<div class="mt-8 flex max-w-3xl flex-col gap-6">
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Unduhan</h2>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Folder penyimpanan", "Tempat video, thumbnail, dan subtitle disimpan.")}
+      <div class="flex w-[340px] gap-2">
+        <input class="input h-10 truncate font-mono text-xs" value={s.downloadDir} readonly title={s.downloadDir} />
+        <button class="btn-soft h-10 shrink-0" onclick={pickFolder} disabled={!isTauri}><FolderOpen class="size-4" /> Pilih</button>
+      </div>
+    </div>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Kualitas default", "Dipakai saat menambahkan unduhan baru.")}
+      <Segmented options={qualityOptions} value={s.defaultQuality} onchange={(q) => store.saveSettings({ defaultQuality: q })} size="sm" />
+    </div>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Unduhan paralel", "Jumlah video yang diunduh bersamaan.")}
+      <div class="flex w-56 items-center gap-4">
+        <input
+          type="range"
+          min="1"
+          max="6"
+          step="1"
+          value={s.maxParallel}
+          onchange={(e) => store.saveSettings({ maxParallel: Number(e.currentTarget.value) })}
+          class="flex-1 accent-[var(--accent)]"
+          aria-label="Unduhan paralel"
+        />
+        <span class="grid size-9 place-items-center rounded-lg bg-sunken font-display text-sm font-bold tabular-nums">{s.maxParallel}</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Tampilan & pemutar</h2>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Tema", "Mode gelap cocok untuk menonton malam hari.")}
+      <div class="flex gap-2">
+        <button class={s.theme === "dark" ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => store.saveSettings({ theme: "dark" })}>
+          <Moon class="size-4" /> Gelap
+        </button>
+        <button class={s.theme === "light" ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => store.saveSettings({ theme: "light" })}>
+          <Sun class="size-4" /> Terang
+        </button>
+      </div>
+    </div>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Putar berikutnya otomatis", "Lanjut ke video berikutnya setelah hitung mundur 5 detik.")}
+      <button
+        class="relative h-7 w-12 rounded-full transition-colors duration-200 {s.autoplayNext ? 'bg-accent' : 'bg-fg/15'}"
+        role="switch"
+        aria-checked={s.autoplayNext}
+        aria-label="Putar berikutnya otomatis"
+        onclick={() => store.saveSettings({ autoplayNext: !s.autoplayNext })}
+      >
+        <span class="absolute top-1 size-5 rounded-full bg-white shadow transition-all duration-200 ease-out-soft {s.autoplayNext ? 'left-6' : 'left-1'}"></span>
+      </button>
+    </div>
+  </section>
+
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Mesin pengunduh</h2>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Tidak ditemukan — jalankan `npm run sidecars`.")}
+      <button class="btn-soft" onclick={updateYtdlp} disabled={updating || !tools?.ytdlpVersion}>
+        {#if updating}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<RefreshCw class="size-4" /> Perbarui yt-dlp{/if}
+      </button>
+    </div>
+    {#if updateMessage}
+      <div class="flex items-start gap-2 px-6 py-4 text-[13px] {updateMessage.ok ? 'text-emerald-500' : 'text-accent'}">
+        {#if updateMessage.ok}<CircleCheck class="mt-0.5 size-4 shrink-0" />{:else}<CircleAlert class="mt-0.5 size-4 shrink-0" />{/if}
+        <p>{updateMessage.text}</p>
+      </div>
+    {/if}
+    <div class="flex gap-8 px-6 py-5 text-[13px]">
+      {#each [["ffmpeg", tools?.ffmpegFound], ["Deno (runtime JS untuk YouTube)", tools?.denoFound]] as [name, ok] (name)}
+        <span class="flex items-center gap-2 {ok ? 'text-fg' : 'text-muted'}">
+          {#if ok}<CircleCheck class="size-4 text-emerald-500" />{:else}<CircleAlert class="size-4 text-amber-400" />{/if}
+          {name} {ok ? "siap" : "tidak ditemukan"}
+        </span>
+      {/each}
+    </div>
+  </section>
+
+  <p class="text-center text-xs text-muted/70">TontonanKu 0.1.0 · Hanya untuk pemakaian pribadi. Hormati hak cipta pembuat konten.</p>
+</div>
