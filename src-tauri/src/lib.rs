@@ -7,6 +7,7 @@ mod downloader;
 mod error;
 mod library;
 mod state;
+mod updater;
 
 use std::path::PathBuf;
 
@@ -75,6 +76,9 @@ pub fn run() {
             commands::update_settings,
             commands::tool_info,
             commands::update_ytdlp,
+            commands::check_app_update,
+            commands::install_app_update,
+            commands::open_release_page,
         ])
         .build(tauri::generate_context!())
         .expect("gagal memulai TontonanKu");

@@ -309,6 +309,23 @@ pub async fn update_ytdlp(app: AppHandle) -> AppResult<String> {
     }
 }
 
+// ---------- Pembaruan aplikasi ----------
+
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> AppResult<crate::updater::UpdateInfo> {
+    crate::updater::check(&app).await
+}
+
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
+    crate::updater::install(&app).await
+}
+
+#[tauri::command]
+pub fn open_release_page() -> AppResult<()> {
+    crate::updater::open_release_page()
+}
+
 /// Helper kecil agar bisa mengambil state dari AppHandle tanpa lifetime rumit.
 trait StateRef {
     fn state_ref(&self) -> State<'_, AppState>;
