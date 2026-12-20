@@ -32,4 +32,4 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 panic = "abort"
-strip = true
+strip = "debuginfo"  # nama fungsi tetap ada agar crash log macOS terbaca

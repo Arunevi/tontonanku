@@ -90,20 +90,45 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  # Rilis diterbitkan otomatis saat push ke main jika versi di tauri.conf.json
+  # belum punya tag (mis. naikkan versi ke 0.2.0 → rilis v0.2.0), atau saat tag v* di-push.
   release:
     name: Terbitkan GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tentukan tag rilis
+        id: tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              echo "Tag $TAG sudah ada, tidak ada rilis baru."
+              TAG=""
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
+        if: steps.tag.outputs.tag != ''
         with:
           path: dist
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
+        if: steps.tag.outputs.tag != ''
         with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: TontonanKu ${{ steps.tag.outputs.tag }}
           files: dist/*.dmg
           generate_release_notes: true
           body: |
