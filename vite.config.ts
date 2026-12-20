@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
+import pkg from "./package.json" with { type: "json" };
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -8,6 +9,7 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [svelte(), tailwindcss()],
   clearScreen: false,
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   server: {
     port: 1420,
     strictPort: true,

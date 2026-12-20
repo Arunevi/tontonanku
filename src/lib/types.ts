@@ -63,6 +63,8 @@ export interface DownloadJob {
   eta: number | null;
   part: number;
   error: AppError | null;
+  warning: string | null;
+  log: string | null;
   createdAt: number;
   finishedAt: number | null;
 }

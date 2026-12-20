@@ -108,6 +108,8 @@ function job(partial: Partial<DownloadJob>): DownloadJob {
     eta: null,
     part: 0,
     error: null,
+    warning: null,
+    log: null,
     createdAt: Date.now(),
     finishedAt: null,
     ...partial,
@@ -118,8 +120,8 @@ let jobs: DownloadJob[] = [
   job({ title: "Festival Lampion Waisak di Borobudur 2026", status: "running", stage: "Mengunduh", progress: 62, downloadedBytes: 412e6, totalBytes: 664e6, speed: 8.4e6, eta: 31, part: 1 }),
   job({ title: "Panduan Lengkap Fotografi Ponsel", status: "running", stage: "Mengunduh bagian 2", progress: 18, downloadedBytes: 9.1e6, totalBytes: 50e6, speed: 3.2e6, eta: 13, part: 2, quality: "1080p" }),
   job({ title: "Musik Gamelan Jawa — Kompilasi Santai", quality: "audio" }),
-  job({ title: "Video yang sudah dihapus pemiliknya", status: "failed", stage: "Gagal", error: { kind: "ytdlp", message: "Video tidak tersedia (mungkin dihapus atau dibatasi wilayah)." } }),
-  job({ title: "Wisata Kuliner Malam di Yogyakarta", status: "completed", stage: "Selesai", progress: 100, totalBytes: 812e6, downloadedBytes: 812e6, finishedAt: Date.now() - 600000 }),
+  job({ title: "Video yang sudah dihapus pemiliknya", status: "failed", stage: "Gagal", error: { kind: "ytdlp", message: "Video tidak tersedia (mungkin dihapus atau dibatasi wilayah)." }, log: "ERROR: [youtube] abc: Video unavailable" }),
+  job({ title: "Wisata Kuliner Malam di Yogyakarta", status: "completed", stage: "Selesai", progress: 100, totalBytes: 812e6, downloadedBytes: 812e6, finishedAt: Date.now() - 600000, warning: "Video tersimpan tanpa subtitle: YouTube membatasi permintaan (HTTP 429)." }),
 ];
 
 // Simulasi progress agar antrean terlihat hidup.

@@ -1,10 +1,12 @@
 <script lang="ts">
   import {
+    Check,
     CircleAlert,
     CircleCheck,
     CircleStop,
     ClipboardPaste,
     Clock,
+    Copy,
     Download,
     HardDrive,
     Link2,
@@ -12,11 +14,13 @@
     Music,
     RotateCcw,
     Trash2,
+    TriangleAlert,
     X,
   } from "@lucide/svelte";
   import { flip } from "svelte/animate";
   import { fly } from "svelte/transition";
   import { api } from "../api";
+  import { copyText, errorReport } from "../clipboard";
   import { errorTitle, formatBytes, formatEta, formatSpeed, qualityLabels, toAppError } from "../format";
   import { store } from "../store.svelte";
   import type { AppError, DownloadJob, Entry, InspectResult, Quality } from "../types";
@@ -101,6 +105,15 @@
     }
   }
 
+  let copiedId = $state<string | null>(null);
+
+  async function copyError(job: DownloadJob) {
+    if (job.error && (await copyText(errorReport(job.error, job)))) {
+      copiedId = job.id;
+      setTimeout(() => copiedId === job.id && (copiedId = null), 2000);
+    }
+  }
+
   async function paste() {
     try {
       url = (await navigator.clipboard.readText()).trim();
@@ -154,7 +167,8 @@
   {#if inputError}
     <div class="relative mt-3 flex items-start gap-2 text-sm text-accent" transition:fly={{ y: -4, duration: 200 }}>
       <CircleAlert class="mt-0.5 size-4 shrink-0" />
-      <p><span class="font-semibold">{errorTitle(inputError)}.</span> {inputError.message}</p>
+      <p class="select-text"><span class="font-semibold">{errorTitle(inputError)}.</span> {inputError.message}</p>
+      <button type="button" class="ml-auto shrink-0 text-xs font-semibold hover:underline" onclick={() => inputError && copyText(errorReport(inputError))}>Salin</button>
     </div>
   {/if}
 
@@ -219,7 +233,7 @@
             </div>
 
             {#if job.status === "failed" && job.error}
-              <p class="mt-1 truncate text-[13px] text-accent" title={job.error.message}>
+              <p class="mt-1 line-clamp-2 select-text text-[13px] text-accent" title={job.error.message}>
                 <span class="font-semibold">{errorTitle(job.error)}:</span> {job.error.message}
               </p>
             {:else}
@@ -245,10 +259,18 @@
                   <span>{formatBytes(job.totalBytes)}</span>
                 {/if}
               </div>
+              {#if job.warning}
+                <p class="mt-1 flex select-text items-center gap-1.5 text-xs text-amber-500"><TriangleAlert class="size-3.5 shrink-0" />{job.warning}</p>
+              {/if}
             {/if}
           </div>
 
           <div class="flex shrink-0 gap-1">
+            {#if job.status === "failed" && job.error}
+              <button class="btn-ghost h-9 px-3 text-xs text-muted" onclick={() => copyError(job)} title="Salin pesan error dan log">
+                {#if copiedId === job.id}<Check class="size-3.5" /> Tersalin{:else}<Copy class="size-3.5" /> Salin{/if}
+              </button>
+            {/if}
             {#if job.status === "failed" || job.status === "canceled"}
               <button class="btn-soft h-9 px-3 text-xs" onclick={() => act(() => api.retryDownload(job.id))}>
                 <RotateCcw class="size-3.5" /> Coba lagi

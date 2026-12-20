@@ -1,7 +1,17 @@
 <script lang="ts">
-  import { CircleAlert, CircleCheck, Info, X } from "@lucide/svelte";
+  import { Check, CircleAlert, CircleCheck, Copy, Info, X } from "@lucide/svelte";
   import { fly } from "svelte/transition";
-  import { store } from "../store.svelte";
+  import { copyText } from "../clipboard";
+  import { store, type Toast } from "../store.svelte";
+
+  let copied = $state<number | null>(null);
+
+  async function copy(t: Toast) {
+    if (t.copy && (await copyText(t.copy))) {
+      copied = t.id;
+      setTimeout(() => copied === t.id && (copied = null), 2000);
+    }
+  }
 </script>
 
 <div class="pointer-events-none fixed bottom-6 right-6 z-[100] flex w-[360px] flex-col gap-3">
@@ -22,7 +32,12 @@
       </div>
       <div class="min-w-0 flex-1">
         <p class="text-sm font-semibold">{t.title}</p>
-        {#if t.message}<p class="mt-0.5 line-clamp-3 text-[13px] text-muted">{t.message}</p>{/if}
+        {#if t.message}<p class="mt-0.5 line-clamp-4 select-text text-[13px] text-muted">{t.message}</p>{/if}
+        {#if t.copy}
+          <button class="mt-2 inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent hover:underline" onclick={() => copy(t)}>
+            {#if copied === t.id}<Check class="size-3.5" /> Tersalin{:else}<Copy class="size-3.5" /> Salin error{/if}
+          </button>
+        {/if}
         {#if t.action}
           <button
             class="mt-2 text-[13px] font-semibold text-accent hover:underline"

@@ -1,5 +1,6 @@
 // State global aplikasi memakai rune Svelte 5.
 import { api } from "./api";
+import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
 import type { Collection, DownloadJob, Settings, SortBy, Video } from "./types";
 
@@ -11,6 +12,8 @@ export interface Toast {
   title: string;
   message?: string;
   action?: { label: string; run: () => void };
+  /** Teks yang disalin oleh tombol "Salin" (untuk error). */
+  copy?: string;
 }
 
 export interface GalleryFilter {
@@ -59,7 +62,10 @@ class AppStore {
 
   error(e: unknown, fallbackTitle?: string) {
     const err = toAppError(e);
-    this.toast({ tone: "error", title: fallbackTitle ?? errorTitle(err), message: err.message }, 7000);
+    this.toast(
+      { tone: "error", title: fallbackTitle ?? errorTitle(err), message: err.message, copy: errorReport(err) },
+      10000,
+    );
   }
 
   async init() {
@@ -77,8 +83,12 @@ class AppStore {
       if (prev && prev.status !== job.status) {
         if (job.status === "completed") {
           this.toast({ tone: "success", title: "Unduhan selesai", message: job.title });
+          if (job.warning) this.toast({ tone: "info", title: "Catatan", message: job.warning }, 8000);
         } else if (job.status === "failed" && job.error) {
-          this.toast({ tone: "error", title: errorTitle(job.error), message: job.error.message }, 7000);
+          this.toast(
+            { tone: "error", title: errorTitle(job.error), message: job.error.message, copy: errorReport(job.error, job) },
+            10000,
+          );
         }
       }
     });
