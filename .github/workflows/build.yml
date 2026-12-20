@@ -121,14 +121,23 @@ jobs:
 
       - name: Tentukan tag rilis
         id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
             TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
             if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-              echo "Tag $TAG sudah ada, tidak ada rilis baru."
-              TAG=""
+              # Rilis yang sudah ada tapi belum punya berkas (mis. unggahan sebelumnya gagal)
+              # dilengkapi lagi; selain itu tidak ada rilis baru.
+              ASSETS=$(gh release view "$TAG" --json assets --jq '.assets | length' 2>/dev/null || echo 0)
+              if [[ "$ASSETS" == "0" ]]; then
+                echo "Rilis $TAG belum punya berkas, berkas akan dilampirkan."
+              else
+                echo "Tag $TAG sudah ada, tidak ada rilis baru."
+                TAG=""
+              fi
             fi
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -138,15 +147,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # Artifact menyimpan subfolder bundle (dmg/, nsis/), jadi cari berkas di semua subfolder.
+      - name: Daftar berkas rilis
+        if: steps.tag.outputs.tag != ''
+        run: find dist -type f \( -name '*.dmg' -o -name '*-setup.exe' \) -exec ls -l {} \;
+
       - uses: softprops/action-gh-release@v3
         if: steps.tag.outputs.tag != ''
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: TontonanKu ${{ steps.tag.outputs.tag }}
+          fail_on_unmatched_files: true
           files: |
-            dist/*.dmg
-            dist/*-setup.exe
+            dist/**/*.dmg
+            dist/**/*-setup.exe
           generate_release_notes: true
           body: |
             Unduh sesuai perangkatmu:
@@ -154,6 +170,7 @@ jobs:
             - **x64.dmg** → Mac Intel
             - **x64-setup.exe** → Windows 10/11 (64-bit)
 
+            Saat pertama dibuka, aplikasi mengunduh alat pengunduh (yt-dlp, ffmpeg, Deno), sekitar 130 MB, sekali saja.
             Versi yang punya menu **Pengaturan → Pembaruan aplikasi** bisa memperbarui langsung dari aplikasi.
 
             Aplikasi belum ditandatangani sertifikat. Di Mac, saat pertama dibuka: klik kanan → **Buka**,
