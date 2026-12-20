@@ -8,7 +8,7 @@
   /** Pindahkan dialog ke <body> supaya selalu di tengah layar, apa pun induknya. */
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
-    return { destroy: () => node.remove() };
+    return () => node.remove();
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -21,7 +21,7 @@
 
 <svelte:window {onkeydown} />
 
-<div class="fixed inset-0 z-[90] grid place-items-center p-6" role="presentation" use:portal>
+<div class="fixed inset-0 z-[90] grid place-items-center p-6" role="presentation" {@attach portal}>
   <button class="absolute inset-0 bg-black/60 backdrop-blur-sm" transition:fade={{ duration: 180 }} onclick={onclose} aria-label="Tutup"></button>
   <div
     class="relative w-full {width} rounded-3xl border border-line bg-elevated p-6 shadow-card"
