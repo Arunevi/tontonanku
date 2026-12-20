@@ -113,7 +113,13 @@ bash scripts/fetch-sidecars.sh --target universal-apple-darwin
 npm run tauri build -- --target universal-apple-darwin
 ```
 
-Hasilnya ada di `src-tauri/target/<target>/release/bundle/` (`.app` dan `.dmg`). Build tanpa sertifikat Developer ID akan ditandatangani ad-hoc; saat pertama dibuka, klik kanan → **Buka** atau jalankan `xattr -dr com.apple.quarantine /Applications/TontonanKu.app`.
+Build terpisah per arsitektur menghasilkan `.dmg` sekitar separuh ukuran build universal, karena setiap sidecar hanya berisi satu arsitektur.
+
+### Lewat GitHub Actions
+
+Workflow `.github/workflows/build-macos.yml` membuat `.dmg` Apple Silicon dan Intel di setiap PR dan push ke `main` (unduh dari tab **Actions → artifact**). Push tag `v*` (mis. `git tag v0.1.0 && git push origin v0.1.0`) akan menerbitkan **GitHub Release** berisi kedua `.dmg`.
+
+Hasil build lokal ada di `src-tauri/target/<target>/release/bundle/` (`.app` dan `.dmg`). Build tanpa sertifikat Developer ID akan ditandatangani ad-hoc; saat pertama dibuka, klik kanan → **Buka** atau jalankan `xattr -dr com.apple.quarantine /Applications/TontonanKu.app`.
 
 ## Pemeriksaan
 

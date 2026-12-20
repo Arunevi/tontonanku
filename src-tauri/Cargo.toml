@@ -26,3 +26,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fs4 = "0.13"
 tokio = { version = "1", features = ["sync", "time"] }
 log = "0.4"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
