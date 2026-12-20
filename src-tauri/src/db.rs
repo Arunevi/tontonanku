@@ -91,6 +91,10 @@ CREATE TABLE IF NOT EXISTS subtitle_jobs (
     next_attempt_at  INTEGER NOT NULL,
     PRIMARY KEY (video_id, langs)
 );
+"#, r#"
+-- Koleksi bertingkat: koleksi bisa berada di dalam koleksi lain.
+ALTER TABLE collections ADD COLUMN parent_id INTEGER REFERENCES collections(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_collections_parent ON collections(parent_id);
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +227,9 @@ pub struct Collection {
     pub id: i64,
     pub name: String,
     pub created_at: i64,
+    /// Koleksi induk (`None` untuk koleksi teratas).
+    pub parent_id: Option<i64>,
+    /// Jumlah video unik di koleksi ini beserta semua subkoleksinya.
     pub video_count: i64,
     /// Thumbnail video pertama, untuk sampul koleksi.
     pub cover_path: Option<String>,
@@ -581,9 +588,13 @@ impl Db {
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
         if let Some(cid) = q.collection_id {
-            sql.push_str(" JOIN collection_items ci ON ci.video_id = v.id");
+            // Koleksi induk menampilkan juga semua video di subkoleksinya.
             args.push(Box::new(cid));
-            conds.push(format!("ci.collection_id = ?{}", args.len()));
+            let n = args.len();
+            conds.push(format!(
+                "v.id IN (WITH RECURSIVE sub(id) AS (SELECT ?{n} UNION SELECT c.id FROM collections c JOIN sub ON c.parent_id = sub.id)
+                 SELECT video_id FROM collection_items WHERE collection_id IN (SELECT id FROM sub))"
+            ));
         }
         if let Some(s) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             args.push(Box::new(format!("%{}%", s.to_lowercase())));
@@ -660,35 +671,77 @@ impl Db {
 
     pub fn list_collections(&self) -> AppResult<Vec<Collection>> {
         self.with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT c.id, c.name, c.created_at,
-                    (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id = c.id),
-                    (SELECT v.thumbnail_path FROM collection_items ci JOIN videos v ON v.id = ci.video_id
-                       WHERE ci.collection_id = c.id ORDER BY ci.added_at ASC LIMIT 1)
-                 FROM collections c ORDER BY c.created_at DESC",
-            )?;
-            let rows = stmt
+            let mut stmt = c.prepare("SELECT id, name, created_at, parent_id FROM collections ORDER BY created_at DESC")?;
+            let mut cols = stmt
                 .query_map([], |r| {
                     Ok(Collection {
                         id: r.get(0)?,
                         name: r.get(1)?,
                         created_at: r.get(2)?,
-                        video_count: r.get(3)?,
-                        cover_path: r.get(4)?,
+                        parent_id: r.get(3)?,
+                        video_count: 0,
+                        cover_path: None,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+            // Isi tiap koleksi (paling lama ditambahkan dulu, untuk sampul).
+            let mut stmt = c.prepare(
+                "SELECT ci.collection_id, ci.video_id, v.thumbnail_path FROM collection_items ci
+                 JOIN videos v ON v.id = ci.video_id ORDER BY ci.added_at ASC",
+            )?;
+            let items = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let parents: std::collections::HashMap<i64, Option<i64>> = cols.iter().map(|c| (c.id, c.parent_id)).collect();
+            for col in cols.iter_mut() {
+                let subtree = subtree_of(col.id, &parents);
+                let mut seen = std::collections::HashSet::new();
+                for (cid, vid, thumb) in &items {
+                    if subtree.contains(cid) && seen.insert(vid.clone()) {
+                        if col.cover_path.is_none() {
+                            col.cover_path = thumb.clone();
+                        }
+                    }
+                }
+                col.video_count = seen.len() as i64;
+            }
+            Ok(cols)
         })
     }
 
-    pub fn create_collection(&self, name: &str) -> AppResult<i64> {
+    pub fn create_collection(&self, name: &str, parent_id: Option<i64>) -> AppResult<i64> {
         self.with(|c| {
+            if let Some(pid) = parent_id {
+                let exists = c.query_row("SELECT 1 FROM collections WHERE id = ?1", [pid], |_| Ok(())).optional()?;
+                if exists.is_none() {
+                    return Err(AppError::NotFound("koleksi induk".into()));
+                }
+            }
             c.execute(
-                "INSERT INTO collections(name, created_at) VALUES (?1, ?2)",
-                params![name, now_ms()],
+                "INSERT INTO collections(name, created_at, parent_id) VALUES (?1, ?2, ?3)",
+                params![name, now_ms(), parent_id],
             )?;
             Ok(c.last_insert_rowid())
+        })
+    }
+
+    /// Memindahkan koleksi ke induk lain (`None` = koleksi teratas).
+    pub fn move_collection(&self, id: i64, parent_id: Option<i64>) -> AppResult<()> {
+        self.with(|c| {
+            if let Some(pid) = parent_id {
+                let mut stmt = c.prepare("SELECT id, parent_id FROM collections")?;
+                let parents: std::collections::HashMap<i64, Option<i64>> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                if !parents.contains_key(&pid) {
+                    return Err(AppError::NotFound("koleksi induk".into()));
+                }
+                if subtree_of(id, &parents).contains(&pid) {
+                    return Err(AppError::Other("Koleksi tidak bisa dipindah ke dalam dirinya sendiri atau subkoleksinya.".into()));
+                }
+            }
+            c.execute("UPDATE collections SET parent_id = ?2 WHERE id = ?1", params![id, parent_id])?;
+            Ok(())
         })
     }
 
@@ -699,8 +752,13 @@ impl Db {
         })
     }
 
+    /// Menghapus koleksi. Subkoleksinya tidak ikut terhapus, tetapi naik satu tingkat.
     pub fn delete_collection(&self, id: i64) -> AppResult<()> {
         self.with(|c| {
+            c.execute(
+                "UPDATE collections SET parent_id = (SELECT parent_id FROM collections WHERE id = ?1) WHERE parent_id = ?1",
+                [id],
+            )?;
             c.execute("DELETE FROM collections WHERE id = ?1", [id])?;
             Ok(())
         })
@@ -722,6 +780,22 @@ impl Db {
             }
             Ok(())
         })
+    }
+}
+
+/// ID koleksi beserta semua keturunannya.
+fn subtree_of(root: i64, parents: &std::collections::HashMap<i64, Option<i64>>) -> std::collections::HashSet<i64> {
+    let mut out = std::collections::HashSet::from([root]);
+    loop {
+        let before = out.len();
+        for (id, parent) in parents {
+            if parent.map(|p| out.contains(&p)).unwrap_or(false) {
+                out.insert(*id);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
     }
 }
 
@@ -829,7 +903,7 @@ mod tests {
         let q = VideoQuery { favorites_only: true, ..Default::default() };
         assert_eq!(db.list_videos(&q).unwrap()[0].id, "b");
 
-        let cid = db.create_collection("Akhir pekan").unwrap();
+        let cid = db.create_collection("Akhir pekan", None).unwrap();
         db.set_in_collection(cid, "a", true).unwrap();
         let q = VideoQuery { collection_id: Some(cid), ..Default::default() };
         let res = db.list_videos(&q).unwrap();
@@ -880,6 +954,26 @@ mod tests {
         assert_eq!(db.list_subtitle_jobs().unwrap()[0].attempts, 1);
         db.remove_subtitle_job("b", "id,en").unwrap();
         assert!(db.list_subtitle_jobs().unwrap().is_empty());
+
+        // Koleksi bertingkat: induk menampilkan isi subkoleksi.
+        let music = db.create_collection("Musik", None).unwrap();
+        let band = db.create_collection("Band A", Some(music)).unwrap();
+        let album = db.create_collection("Album 1", Some(band)).unwrap();
+        db.set_in_collection(album, "b", true).unwrap();
+        db.set_in_collection(music, "b", true).unwrap();
+        let q = VideoQuery { collection_id: Some(music), ..Default::default() };
+        assert_eq!(db.list_videos(&q).unwrap().len(), 1);
+        let cols = db.list_collections().unwrap();
+        let get = |id: i64| cols.iter().find(|c| c.id == id).unwrap().clone();
+        assert_eq!(get(music).video_count, 1);
+        assert_eq!(get(band).video_count, 1);
+        assert_eq!(get(band).parent_id, Some(music));
+        assert!(db.move_collection(music, Some(album)).is_err());
+        db.delete_collection(band).unwrap();
+        let cols = db.list_collections().unwrap();
+        assert_eq!(cols.iter().find(|c| c.id == album).unwrap().parent_id, Some(music));
+        db.delete_collection(music).unwrap();
+        db.delete_collection(album).unwrap();
 
         db.delete_video("a").unwrap();
         assert_eq!(db.list_collections().unwrap()[0].video_count, 0);

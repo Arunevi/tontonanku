@@ -52,6 +52,8 @@ export interface Collection {
   id: number;
   name: string;
   createdAt: number;
+  /** Koleksi induk; null untuk koleksi teratas. */
+  parentId: number | null;
   videoCount: number;
   coverPath: string | null;
 }

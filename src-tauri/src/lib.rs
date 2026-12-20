@@ -69,6 +69,7 @@ pub fn run() {
             commands::remove_subtitle_job,
             commands::list_collections,
             commands::create_collection,
+            commands::move_collection,
             commands::rename_collection,
             commands::delete_collection,
             commands::set_in_collection,

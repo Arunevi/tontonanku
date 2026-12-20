@@ -1,6 +1,7 @@
 // Backend tiruan untuk pengembangan UI di browser (tanpa Tauri).
 // Thumbnail dibuat sebagai SVG lokal, jadi tetap tanpa request internet.
 import type { Backend } from "./api";
+import { descendantIds } from "./collections";
 import type { Collection, DownloadJob, Settings, SubtitleJob, Video } from "./types";
 
 const palettes = [
@@ -90,10 +91,13 @@ let videos: Video[] = seed.map(([title, channel, duration, height, ago], i) => (
 }));
 
 let collections: Omit<Collection, "videoCount" | "coverPath">[] = [
-  { id: 1, name: "Petualangan Alam", createdAt: now - 10 * DAY },
-  { id: 2, name: "Teman Kerja & Fokus", createdAt: now - 5 * DAY },
-  { id: 3, name: "Belajar Ngoding", createdAt: now - 2 * DAY },
+  { id: 1, name: "Petualangan Alam", createdAt: now - 10 * DAY, parentId: null },
+  { id: 2, name: "Musik", createdAt: now - 5 * DAY, parentId: null },
+  { id: 3, name: "Belajar Ngoding", createdAt: now - 2 * DAY, parentId: null },
+  { id: 4, name: "Senja Beats", createdAt: now - 4 * DAY, parentId: 2 },
+  { id: 5, name: "Lo-fi", createdAt: now - 3 * DAY, parentId: 4 },
 ];
+videos[3].collectionIds.push(5);
 videos[1].collectionIds.push(3);
 videos[6].collectionIds.push(3);
 
@@ -172,7 +176,8 @@ const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 export function createMockBackend(): Backend {
   const withCollections = (): Collection[] =>
     collections.map((c) => {
-      const items = videos.filter((v) => v.collectionIds.includes(c.id));
+      const tree = descendantIds(collections as Collection[], c.id);
+      const items = videos.filter((v) => v.collectionIds.some((id) => tree.has(id)));
       return { ...c, videoCount: items.length, coverPath: items[0]?.thumbnailPath ?? null };
     });
 
@@ -242,7 +247,10 @@ export function createMockBackend(): Backend {
       if (s) list = list.filter((v) => v.title.toLowerCase().includes(s) || v.channel.toLowerCase().includes(s));
       if (q.channel) list = list.filter((v) => v.channel === q.channel);
       if (q.favoritesOnly) list = list.filter((v) => v.favorite);
-      if (q.collectionId != null) list = list.filter((v) => v.collectionIds.includes(q.collectionId!));
+      if (q.collectionId != null) {
+        const tree = descendantIds(collections as Collection[], q.collectionId);
+        list = list.filter((v) => v.collectionIds.some((id) => tree.has(id)));
+      }
       const sorters = {
         newest: (a: Video, b: Video) => b.downloadedAt - a.downloadedAt,
         title: (a: Video, b: Video) => a.title.localeCompare(b.title, "id"),
@@ -344,16 +352,22 @@ export function createMockBackend(): Backend {
       libListeners.forEach((cb) => cb());
     },
     listCollections: async () => withCollections(),
-    async createCollection(name) {
+    async createCollection(name, parentId) {
       const id = Math.max(0, ...collections.map((c) => c.id)) + 1;
-      collections.unshift({ id, name, createdAt: Date.now() });
+      collections.unshift({ id, name, createdAt: Date.now(), parentId: parentId ?? null });
       return id;
+    },
+    async moveCollection(id, parentId) {
+      const c = collections.find((x) => x.id === id);
+      if (c) c.parentId = parentId;
     },
     async renameCollection(id, name) {
       const c = collections.find((x) => x.id === id);
       if (c) c.name = name;
     },
     async deleteCollection(id) {
+      const gone = collections.find((c) => c.id === id);
+      collections.forEach((c) => c.parentId === id && (c.parentId = gone?.parentId ?? null));
       collections = collections.filter((c) => c.id !== id);
       videos.forEach((v) => (v.collectionIds = v.collectionIds.filter((x) => x !== id)));
     },

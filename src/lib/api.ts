@@ -51,7 +51,8 @@ export interface Backend {
   installAppUpdate(): Promise<void>;
   openReleasePage(): Promise<void>;
   listCollections(): Promise<Collection[]>;
-  createCollection(name: string): Promise<number>;
+  createCollection(name: string, parentId?: number | null): Promise<number>;
+  moveCollection(id: number, parentId: number | null): Promise<void>;
   renameCollection(id: number, name: string): Promise<void>;
   deleteCollection(id: number): Promise<void>;
   setInCollection(collectionId: number, videoId: string, present: boolean): Promise<void>;
@@ -103,7 +104,8 @@ async function createTauriBackend(): Promise<Backend> {
     installAppUpdate: () => invoke("install_app_update"),
     openReleasePage: () => invoke("open_release_page"),
     listCollections: () => invoke("list_collections"),
-    createCollection: (name) => invoke("create_collection", { name }),
+    createCollection: (name, parentId) => invoke("create_collection", { name, parentId: parentId ?? null }),
+    moveCollection: (id, parentId) => invoke("move_collection", { id, parentId }),
     renameCollection: (id, name) => invoke("rename_collection", { id, name }),
     deleteCollection: (id) => invoke("delete_collection", { id }),
     setInCollection: (collectionId, videoId, present) =>

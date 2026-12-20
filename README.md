@@ -20,7 +20,7 @@ Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-
 - **Subtitle** bergaya YouTube: subtitle otomatis YouTube dirapikan agar tidak dobel, bahasa lain bisa diunduh dari menu subtitle di pemutar. Subtitle yang gagal saat mengunduh (mis. HTTP 429) masuk **antrean subtitle** dan dicoba lagi otomatis, atau bisa dicoba manual.
 - **Detail berkas**: ukuran tiap berkas, resolusi, codec, bitrate, frame rate, audio, lokasi di disk (buka di Finder/Explorer), dan hapus satu resolusi tanpa menghapus videonya.
 - **Pembaruan aplikasi**: cek rilis terbaru di GitHub Releases (otomatis sekali sehari) dan perbarui langsung dari Pengaturan.
-- **Koleksi & favorit**: playlist buatan sendiri, tombol hati di setiap video.
+- **Koleksi & favorit**: playlist buatan sendiri yang bisa bertingkat (mis. Musik → nama band → album). Membuka koleksi induk menampilkan semua video di dalamnya termasuk subkoleksi; subkoleksi dibuka lewat pohon koleksi di menu kiri. Tombol hati di setiap video.
 - **Pengaturan**: folder penyimpanan, kualitas default, jumlah unduhan paralel (1–6), tombol perbarui yt-dlp, mode gelap/terang.
 - **Offline**: font, ikon, thumbnail, dan subtitle semuanya lokal. Satu-satunya akses internet adalah proses yt-dlp saat mengunduh.
 

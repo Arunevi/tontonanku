@@ -209,8 +209,13 @@ fn clean_name(name: &str) -> AppResult<String> {
 }
 
 #[tauri::command]
-pub fn create_collection(state: State<'_, AppState>, name: String) -> AppResult<i64> {
-    state.db.create_collection(&clean_name(&name)?)
+pub fn create_collection(state: State<'_, AppState>, name: String, parent_id: Option<i64>) -> AppResult<i64> {
+    state.db.create_collection(&clean_name(&name)?, parent_id)
+}
+
+#[tauri::command]
+pub fn move_collection(state: State<'_, AppState>, id: i64, parent_id: Option<i64>) -> AppResult<()> {
+    state.db.move_collection(id, parent_id)
 }
 
 #[tauri::command]
