@@ -1,5 +1,7 @@
 # TontonanKu
 
+_Tetap jalan walau offline._
+
 Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-dlp) ke penyimpanan lokal, lalu menontonnya kapan saja **tanpa internet** lewat galeri bergaya aplikasi streaming.
 
 > Hanya untuk pemakaian pribadi. Hormati hak cipta dan ketentuan layanan pembuat konten.

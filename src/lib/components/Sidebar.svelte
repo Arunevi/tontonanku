@@ -84,7 +84,7 @@
     <img src="/logo.svg" alt="" class="size-9 rounded-xl shadow-[0_8px_24px_-8px_var(--accent)]" />
     <div class="leading-tight">
       <p class="font-display text-[17px] font-bold tracking-tight">TontonanKu</p>
-      <p class="text-[11px] text-muted">Bioskop pribadimu</p>
+      <p class="text-[11px] text-muted">Tetap jalan walau offline</p>
     </div>
   </div>
 
