@@ -137,5 +137,5 @@
     </div>
   </section>
 
-  <p class="text-center text-xs text-muted/70">TontonanKu 0.1.1 · Hanya untuk pemakaian pribadi. Hormati hak cipta pembuat konten.</p>
+  <p class="text-center text-xs text-muted/70">TontonanKu {__APP_VERSION__} · Hanya untuk pemakaian pribadi. Hormati hak cipta pembuat konten.</p>
 </div>

@@ -212,6 +212,12 @@ pub fn download_args(url: &str, dir: &Path, quality: Quality) -> Vec<String> {
         "--no-playlist".into(),
         "--no-mtime".into(),
         "--continue".into(),
+        // Error kecil (subtitle, thumbnail) tidak menggagalkan seluruh unduhan.
+        "--ignore-errors".into(),
+        "--retries".into(),
+        "5".into(),
+        "--sleep-subtitles".into(),
+        "2".into(),
         "--progress-template".into(),
         format!(
             "download:{PROGRESS_TAG}%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
@@ -320,6 +326,8 @@ pub fn classify_error(stderr: &[String]) -> AppError {
         Some("Video ini privat.")
     } else if lower.contains("video unavailable") || lower.contains("this video is not available") {
         Some("Video tidak tersedia (mungkin dihapus atau dibatasi wilayah).")
+    } else if lower.contains("http error 429") || lower.contains("too many requests") {
+        Some("YouTube membatasi permintaan (HTTP 429, terlalu banyak unduhan). Tunggu beberapa menit, kurangi unduhan paralel di Pengaturan, lalu coba lagi.")
     } else if lower.contains("sign in to confirm") {
         Some("YouTube meminta verifikasi. Coba lagi nanti atau perbarui yt-dlp di Pengaturan.")
     } else if lower.contains("getaddrinfo")
@@ -346,6 +354,22 @@ pub fn classify_error(stderr: &[String]) -> AppError {
         .map(|l| l.trim().trim_start_matches("ERROR:").trim().to_string())
         .unwrap_or_else(|| "yt-dlp berhenti tanpa pesan.".into());
     AppError::YtDlp(format!("yt-dlp gagal: {last}"))
+}
+
+/// Pesan untuk masalah yang tidak menggagalkan unduhan.
+pub fn nonfatal_warning(stderr: &[String]) -> Option<String> {
+    let lower = stderr.join("\n").to_lowercase();
+    if lower.contains("unable to download video subtitles") || lower.contains("unable to download subtitles") {
+        Some(if lower.contains("429") {
+            "Video tersimpan tanpa subtitle: YouTube membatasi permintaan (HTTP 429).".into()
+        } else {
+            "Video tersimpan tanpa subtitle karena subtitle gagal diunduh.".into()
+        })
+    } else if lower.contains("unable to download video thumbnail") || lower.contains("thumbnail") && lower.contains("error") {
+        Some("Video tersimpan tanpa thumbnail.".into())
+    } else {
+        None
+    }
 }
 
 /// Membaca `.info.json` dan berkas pendamping untuk membangun entri pustaka.
@@ -477,6 +501,10 @@ mod tests {
         assert_eq!(e.kind(), "disk_full");
         let e = classify_error(&["ERROR: Unsupported URL: https://example.com".into()]);
         assert_eq!(e.kind(), "invalid_url");
+        let e = classify_error(&["ERROR: Unable to download webpage: HTTP Error 429: Too Many Requests".into()]);
+        assert!(e.to_string().contains("HTTP 429"));
+        let w = nonfatal_warning(&["ERROR: Unable to download video subtitles for 'id': HTTP Error 429: Too Many Requests".into()]);
+        assert!(w.unwrap().contains("tanpa subtitle"));
         let e = classify_error(&["ERROR: something odd".into()]);
         assert_eq!(e.to_string(), "yt-dlp gagal: something odd");
     }

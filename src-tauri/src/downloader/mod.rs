@@ -67,6 +67,10 @@ pub struct DownloadJob {
     /// Bagian ke-n yang sedang diunduh (video lalu audio).
     pub part: u32,
     pub error: Option<JobError>,
+    /// Masalah kecil yang tidak menggagalkan unduhan (mis. subtitle gagal).
+    pub warning: Option<String>,
+    /// Log yt-dlp (stderr terakhir) untuk disalin saat melaporkan error.
+    pub log: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
 }
@@ -205,6 +209,8 @@ pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, quality: Quality) ->
                 eta: None,
                 part: 0,
                 error: None,
+                warning: None,
+                log: None,
                 created_at: crate::db::now_ms(),
                 finished_at: None,
             };
@@ -381,18 +387,31 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
         return Err(AppError::Other("Dibatalkan".into()));
     }
 
-    match (exit_code, final_path) {
-        (Some(0), Some(path)) if path.exists() => {
+    // Berhasil jika berkas akhir ada, walau yt-dlp keluar dengan kode != 0
+    // karena error kecil (dengan --ignore-errors, mis. subtitle kena HTTP 429).
+    match final_path {
+        Some(path) if path.exists() => {
             let video = ytdlp::build_video(&path, &job.url, job.quality.is_audio())?;
             st.db.upsert_video(&video)?;
             library::allow_path(app, &path);
             let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &video.id);
+            let warning = ytdlp::nonfatal_warning(&stderr_tail);
+            let log = (exit_code != Some(0)).then(|| stderr_tail.join("\n"));
+            st.downloads.update(app, id, |j| {
+                j.warning = warning;
+                j.log = log;
+            });
             Ok(path)
         }
-        (Some(0), _) => Err(AppError::YtDlp(
-            "Unduhan selesai tetapi berkas akhirnya tidak ditemukan.".into(),
-        )),
-        _ => Err(ytdlp::classify_error(&stderr_tail)),
+        _ => {
+            let log = stderr_tail.join("\n");
+            st.downloads.update(app, id, |j| j.log = Some(log));
+            Err(if exit_code == Some(0) {
+                AppError::YtDlp("Unduhan selesai tetapi berkas akhirnya tidak ditemukan.".into())
+            } else {
+                ytdlp::classify_error(&stderr_tail)
+            })
+        }
     }
 }
 
@@ -492,6 +511,8 @@ pub fn retry(app: &AppHandle, id: &str) -> AppResult<()> {
             j.progress = 0.0;
             j.downloaded_bytes = 0;
             j.part = 0;
+            j.warning = None;
+            j.log = None;
             j.finished_at = None;
         }
     });
