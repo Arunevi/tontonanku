@@ -6,20 +6,31 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::db::{Collection, Settings, Video, VideoQuery};
-use crate::downloader::{self, DownloadJob, EnqueueResult, Quality};
+use crate::downloader::{self, ytdlp::Entry, DownloadJob, EnqueueResult, InspectResult, Quality};
 use crate::error::{AppError, AppResult};
 use crate::library;
 use crate::state::AppState;
 
 // ---------- Unduhan ----------
 
+/// Membaca URL dan mengembalikan daftar video di dalamnya (belum diunduh).
 #[tauri::command]
-pub async fn add_download(app: AppHandle, url: String, quality: Option<String>) -> AppResult<EnqueueResult> {
+pub async fn inspect_url(app: AppHandle, url: String) -> AppResult<InspectResult> {
+    downloader::inspect(&app, &url).await
+}
+
+#[tauri::command]
+pub fn add_downloads(app: AppHandle, entries: Vec<Entry>, quality: Option<String>) -> AppResult<EnqueueResult> {
     let quality = {
         let st = app.state_ref();
         Quality::parse(&quality.unwrap_or_else(|| st.settings().default_quality))
     };
-    downloader::enqueue(&app, &url, quality).await
+    downloader::enqueue(&app, entries, quality)
+}
+
+#[tauri::command]
+pub fn cancel_all_downloads(app: AppHandle) -> AppResult<usize> {
+    downloader::cancel_all(&app)
 }
 
 #[tauri::command]

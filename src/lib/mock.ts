@@ -144,15 +144,38 @@ export function createMockBackend(): Backend {
     });
 
   return {
-    async addDownload(url, quality) {
+    async inspectUrl(url) {
       await delay(700);
       if (!/^https?:\/\/[^\s/]+\.[^\s]+/.test(url.trim())) {
         throw { kind: "invalid_url", message: "Alamat harus diawali dengan https://" };
       }
-      const j = job({ url, title: "Video baru dari tautan", quality: quality ?? settings.defaultQuality });
-      jobs.push(j);
-      jobListeners.forEach((cb) => cb(j));
-      return { added: [j], skipped: [] };
+      if (url.includes("list=")) {
+        const titles = [
+          "Episode 1 — Awal Perjalanan",
+          "Episode 2 — Menyusuri Pantai Selatan",
+          "Episode 3 — Desa di Atas Awan",
+          "Episode 4 — Pasar Terapung",
+          "Episode 5 — Malam di Ujung Timur",
+          "Episode 6 — Pulang",
+        ];
+        const entries = titles.map((title, i) => ({ id: `pl${i}`, title, url: `${url}#${i}`, duration: 600 + i * 137 }));
+        return { entries, playlistTitle: "Jelajah Nusantara: Seri Lengkap", currentId: url.includes("v=") ? "pl2" : null, existingIds: ["pl0"] };
+      }
+      return { entries: [{ id: crypto.randomUUID(), title: "Video baru dari tautan", url, duration: 420 }], playlistTitle: null, currentId: null, existingIds: [] };
+    },
+    async addDownloads(entries, quality) {
+      const added = entries.map((e) => job({ url: e.url, videoId: e.id, title: e.title, quality: quality ?? settings.defaultQuality }));
+      jobs.push(...added);
+      added.forEach((j) => jobListeners.forEach((cb) => cb(j)));
+      return { added, skipped: [] };
+    },
+    async cancelAllDownloads() {
+      const active = jobs.filter((j) => ["queued", "running", "processing"].includes(j.status));
+      active.forEach((j) => {
+        Object.assign(j, { status: "canceled", stage: "Dibatalkan", speed: null, eta: null });
+        jobListeners.forEach((cb) => cb({ ...j }));
+      });
+      return active.length;
     },
     listDownloads: async () => jobs.map((j) => ({ ...j })),
     async cancelDownload(id) {

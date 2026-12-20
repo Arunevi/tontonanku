@@ -67,6 +67,20 @@ export interface DownloadJob {
   finishedAt: number | null;
 }
 
+export interface Entry {
+  id: string;
+  title: string;
+  url: string;
+  duration: number | null;
+}
+
+export interface InspectResult {
+  entries: Entry[];
+  playlistTitle: string | null;
+  currentId: string | null;
+  existingIds: string[];
+}
+
 export interface EnqueueResult {
   added: DownloadJob[];
   skipped: string[];
