@@ -40,7 +40,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::add_download,
+            commands::inspect_url,
+            commands::add_downloads,
+            commands::cancel_all_downloads,
             commands::list_downloads,
             commands::cancel_download,
             commands::retry_download,

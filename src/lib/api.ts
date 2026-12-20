@@ -4,6 +4,8 @@ import type {
   Collection,
   DownloadJob,
   EnqueueResult,
+  Entry,
+  InspectResult,
   Quality,
   Settings,
   ToolInfo,
@@ -16,7 +18,9 @@ export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 type Unlisten = () => void;
 
 export interface Backend {
-  addDownload(url: string, quality?: Quality): Promise<EnqueueResult>;
+  inspectUrl(url: string): Promise<InspectResult>;
+  addDownloads(entries: Entry[], quality?: Quality): Promise<EnqueueResult>;
+  cancelAllDownloads(): Promise<number>;
   listDownloads(): Promise<DownloadJob[]>;
   cancelDownload(id: string): Promise<void>;
   retryDownload(id: string): Promise<void>;
@@ -52,7 +56,9 @@ async function createTauriBackend(): Promise<Backend> {
   const dialog = await import("@tauri-apps/plugin-dialog");
 
   return {
-    addDownload: (url, quality) => invoke("add_download", { url, quality }),
+    inspectUrl: (url) => invoke("inspect_url", { url }),
+    addDownloads: (entries, quality) => invoke("add_downloads", { entries, quality }),
+    cancelAllDownloads: () => invoke("cancel_all_downloads"),
     listDownloads: () => invoke("list_downloads"),
     cancelDownload: (id) => invoke("cancel_download", { id }),
     retryDownload: (id) => invoke("retry_download", { id }),

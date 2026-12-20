@@ -118,15 +118,26 @@ fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
     app.state::<AppState>()
 }
 
-/// Membaca URL (video atau playlist), lalu menambahkan setiap video ke antrean.
-pub async fn enqueue(app: &AppHandle, raw_url: &str, quality: Quality) -> AppResult<EnqueueResult> {
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectResult {
+    pub entries: Vec<ytdlp::Entry>,
+    pub playlist_title: Option<String>,
+    /// ID video yang disebut langsung di URL (mis. `watch?v=…&list=…`).
+    pub current_id: Option<String>,
+    /// ID video yang sudah ada di galeri atau sedang di antrean.
+    pub existing_ids: Vec<String>,
+}
+
+/// Membaca isi URL (video tunggal atau playlist) tanpa mengunduh apa pun.
+pub async fn inspect(app: &AppHandle, raw_url: &str) -> AppResult<InspectResult> {
     let url = ytdlp::validate_url(raw_url)?;
     let output = ytdlp::command(app)?
         .args(ytdlp::expand_args(&url))
         .output()
         .await?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let entries: Vec<_> = stdout.lines().filter_map(ytdlp::parse_entry).collect();
+    let mut entries: Vec<_> = stdout.lines().filter_map(ytdlp::parse_entry).collect();
     if entries.is_empty() {
         let stderr: Vec<String> = String::from_utf8_lossy(&output.stderr).lines().map(String::from).collect();
         return Err(if stderr.is_empty() {
@@ -135,7 +146,37 @@ pub async fn enqueue(app: &AppHandle, raw_url: &str, quality: Quality) -> AppRes
             ytdlp::classify_error(&stderr)
         });
     }
+    // Playlist bisa memuat video yang sama dua kali.
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| seen.insert(e.id.clone()));
 
+    let st = state(app);
+    let existing_ids = {
+        let inner = st.downloads.lock();
+        entries
+            .iter()
+            .filter(|e| {
+                inner.jobs.iter().any(|j| {
+                    j.video_id == e.id && !matches!(j.status, JobStatus::Failed | JobStatus::Canceled)
+                }) || st.db.video_exists(&e.id).unwrap_or(false)
+            })
+            .map(|e| e.id.clone())
+            .collect()
+    };
+    let playlist_title = if entries.len() > 1 {
+        entries.iter().find_map(|e| e.playlist_title.clone())
+    } else {
+        None
+    };
+    let current_id = ytdlp::video_id_from_url(&url).filter(|id| entries.iter().any(|e| &e.id == id));
+    Ok(InspectResult { entries, playlist_title, current_id, existing_ids })
+}
+
+/// Menambahkan video hasil `inspect` ke antrean. Video yang sudah ada dilewati.
+pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, quality: Quality) -> AppResult<EnqueueResult> {
+    for e in &entries {
+        ytdlp::validate_url(&e.url)?;
+    }
     let st = state(app);
     let mut added = Vec::new();
     let mut skipped = Vec::new();
@@ -412,6 +453,33 @@ pub fn cancel(app: &AppHandle, id: &str) -> AppResult<()> {
     }
     pump(app);
     Ok(())
+}
+
+/// Membatalkan semua unduhan yang sedang berjalan atau menunggu.
+pub fn cancel_all(app: &AppHandle) -> AppResult<usize> {
+    let ids: Vec<String> = state(app)
+        .downloads
+        .list()
+        .into_iter()
+        .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running | JobStatus::Processing))
+        .map(|j| j.id)
+        .collect();
+    // Batalkan yang menunggu dulu supaya slot yang terbebas tidak langsung terisi.
+    let st = state(app);
+    {
+        let mut inner = st.downloads.lock();
+        for j in inner.jobs.iter_mut().filter(|j| j.status == JobStatus::Queued) {
+            j.status = JobStatus::Canceled;
+            j.stage = "Dibatalkan".into();
+        }
+    }
+    for id in &ids {
+        cancel(app, id)?;
+    }
+    for job in st.downloads.list().into_iter().filter(|j| ids.contains(&j.id)) {
+        let _ = app.emit(EVENT_JOB, job);
+    }
+    Ok(ids.len())
 }
 
 pub fn retry(app: &AppHandle, id: &str) -> AppResult<()> {

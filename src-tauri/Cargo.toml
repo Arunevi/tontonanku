@@ -1,6 +1,6 @@
 [package]
 name = "tontonanku"
-version = "0.1.0"
+version = "0.1.1"
 description = "TontonanKu — unduh video dan tonton offline"
 authors = ["TontonanKu"]
 edition = "2021"

@@ -14,7 +14,7 @@ Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-
 
 ## Fitur
 
-- **Unduh**: tempel URL video atau playlist, pilih kualitas (Terbaik / 1080p / 720p / Audio saja), antrean dengan progress bar, kecepatan, sisa waktu, tombol batal dan coba lagi. Video yang sudah ada otomatis dilewati.
+- **Unduh**: tempel URL video atau playlist (untuk playlist muncul pilihan: video ini saja, semua, atau pilih sendiri), pilih kualitas (Terbaik / 1080p / 720p / Audio saja), antrean dengan progress bar, kecepatan, sisa waktu, tombol batal, batalkan semua, dan coba lagi. Video yang sudah ada otomatis dilewati.
 - **Galeri**: grid thumbnail responsif, preview tanpa suara saat kursor diarahkan, cari (`/`), filter kanal/favorit/koleksi, urutkan (terbaru, judul, durasi, terakhir ditonton), banner "Lanjutkan menonton".
 - **Pemutar**: lanjut dari posisi terakhir, subtitle (Indonesia/Inggris bila tersedia), putar berikutnya otomatis dengan hitung mundur.
 - **Koleksi & favorit**: playlist buatan sendiri, tombol hati di setiap video.

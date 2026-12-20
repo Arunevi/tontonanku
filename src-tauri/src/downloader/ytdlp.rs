@@ -144,36 +144,62 @@ pub fn expand_args(url: &str) -> Vec<String> {
         "--flat-playlist".into(),
         "--ignore-errors".into(),
         "--print".into(),
-        format!("{ENTRY_TAG}%(id)s\t%(title)s\t%(ie_key,extractor_key)s\t%(webpage_url,url)s"),
+        format!("{ENTRY_TAG}%(id)s\t%(title)s\t%(ie_key,extractor_key)s\t%(webpage_url,url)s\t%(duration)s\t%(playlist_title)s"),
         url.to_string(),
     ]);
     args
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: String,
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default, skip_deserializing)]
+    pub playlist_title: Option<String>,
+}
+
+fn field(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|v| !v.is_empty() && *v != "NA").map(String::from)
 }
 
 pub fn parse_entry(line: &str) -> Option<Entry> {
     let rest = line.strip_prefix(ENTRY_TAG)?;
-    let mut parts = rest.splitn(4, '\t');
-    let id = parts.next()?.trim().to_string();
-    let title = parts.next().unwrap_or("").trim().to_string();
-    let ie = parts.next().unwrap_or("").trim().to_string();
-    let url = parts.next().unwrap_or("").trim().to_string();
-    if id.is_empty() || id == "NA" {
-        return None;
-    }
+    let mut parts = rest.split('\t');
+    let id = field(parts.next())?;
+    let title = field(parts.next());
+    let ie = field(parts.next()).unwrap_or_default();
+    let url = field(parts.next()).unwrap_or_default();
+    let duration = field(parts.next()).and_then(|d| d.parse::<f64>().ok());
+    let playlist_title = field(parts.next());
     let url = if ie.eq_ignore_ascii_case("youtube") {
         format!("https://www.youtube.com/watch?v={id}")
     } else {
         url
     };
-    let title = if title.is_empty() || title == "NA" { id.clone() } else { title };
-    Some(Entry { id, title, url })
+    Some(Entry { title: title.unwrap_or_else(|| id.clone()), id, url, duration, playlist_title })
+}
+
+/// Mengambil ID video dari URL YouTube (`watch?v=…`, `youtu.be/…`, `shorts/…`).
+pub fn video_id_from_url(url: &str) -> Option<String> {
+    let lower = url.to_lowercase();
+    if let Some(q) = url.split_once('?').map(|(_, q)| q) {
+        for pair in q.split(['&', '#']) {
+            if let Some(v) = pair.strip_prefix("v=") {
+                return field(Some(v));
+            }
+        }
+    }
+    for marker in ["youtu.be/", "/shorts/", "/live/"] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &url[pos + marker.len()..];
+            return field(rest.split(['?', '&', '#', '/']).next());
+        }
+    }
+    None
 }
 
 /// Argumen untuk mengunduh satu video ke `dir`.
@@ -423,9 +449,19 @@ mod tests {
 
     #[test]
     fn parses_entries() {
-        let e = parse_entry("TTKENTRY\tdQw4w9WgXcQ\tJudul\tYoutube\tNA").unwrap();
+        let e = parse_entry("TTKENTRY\tdQw4w9WgXcQ\tJudul\tYoutube\tNA\t212.0\tDaftar Putar").unwrap();
         assert_eq!(e.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(e.duration, Some(212.0));
+        assert_eq!(e.playlist_title.as_deref(), Some("Daftar Putar"));
+        assert!(parse_entry("TTKENTRY\tabc\tJ\tYoutube\tNA").is_some());
         assert!(parse_entry("TTKENTRY\tNA\tx\ty\tz").is_none());
+    }
+
+    #[test]
+    fn extracts_video_id() {
+        assert_eq!(video_id_from_url("https://www.youtube.com/watch?v=abc123&list=PLx").as_deref(), Some("abc123"));
+        assert_eq!(video_id_from_url("https://youtu.be/xyz?si=1").as_deref(), Some("xyz"));
+        assert_eq!(video_id_from_url("https://www.youtube.com/playlist?list=PLx"), None);
     }
 
     #[test]

@@ -2,6 +2,7 @@
   import {
     CircleAlert,
     CircleCheck,
+    CircleStop,
     ClipboardPaste,
     Clock,
     Download,
@@ -18,13 +19,15 @@
   import { api } from "../api";
   import { errorTitle, formatBytes, formatEta, formatSpeed, qualityLabels, toAppError } from "../format";
   import { store } from "../store.svelte";
-  import type { AppError, DownloadJob, Quality } from "../types";
+  import type { AppError, DownloadJob, Entry, InspectResult, Quality } from "../types";
   import Segmented from "../components/Segmented.svelte";
+  import PlaylistDialog from "../components/PlaylistDialog.svelte";
 
   let url = $state("");
   let quality = $state<Quality>(store.settings?.defaultQuality ?? "best");
   let busy = $state(false);
   let inputError = $state<AppError | null>(null);
+  let playlist = $state<InspectResult | null>(null);
 
   const qualityOptions = (Object.keys(qualityLabels) as Quality[]).map((q) => ({ value: q, label: qualityLabels[q] }));
 
@@ -49,10 +52,31 @@
     }
     busy = true;
     try {
-      const res = await api.addDownload(value, quality);
+      const info = await api.inspectUrl(value);
+      if (info.entries.length > 1) {
+        playlist = info;
+        return;
+      }
+      if (info.existingIds.length) {
+        store.toast({ tone: "info", title: "Video sudah ada", message: "Video ini sudah ada di galeri atau sedang diunduh." });
+        url = "";
+        return;
+      }
+      await enqueue(info.entries);
+    } catch (err) {
+      inputError = toAppError(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function enqueue(entries: Entry[]) {
+    playlist = null;
+    try {
+      const res = await api.addDownloads(entries, quality);
       url = "";
       if (res.added.length > 1) {
-        store.toast({ tone: "success", title: `${res.added.length} video masuk antrean`, message: "Playlist berhasil dibaca." });
+        store.toast({ tone: "success", title: `${res.added.length} video masuk antrean` });
       } else if (res.added.length === 1) {
         store.toast({ tone: "success", title: "Masuk antrean", message: res.added[0].title });
       }
@@ -64,9 +88,16 @@
         });
       }
     } catch (err) {
-      inputError = toAppError(err);
-    } finally {
-      busy = false;
+      store.error(err, "Gagal menambahkan ke antrean");
+    }
+  }
+
+  async function cancelAll() {
+    try {
+      const n = await api.cancelAllDownloads();
+      if (n) store.toast({ tone: "info", title: `${n} unduhan dibatalkan` });
+    } catch (e) {
+      store.error(e);
     }
   }
 
@@ -142,11 +173,18 @@
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-amber-400"></span>{stats.queued} menunggu</span>
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-emerald-500"></span>{stats.done} selesai</span>
     </div>
-    {#if hasFinished}
-      <button class="btn-ghost ml-auto h-8 px-3 text-xs text-muted" onclick={() => act(() => api.clearFinishedDownloads())}>
-        <Trash2 class="size-3.5" /> Bersihkan yang selesai
-      </button>
-    {/if}
+    <div class="ml-auto flex gap-1">
+      {#if stats.active + stats.queued > 1}
+        <button class="btn-ghost h-8 px-3 text-xs text-muted hover:text-accent" onclick={cancelAll}>
+          <CircleStop class="size-3.5" /> Batalkan semua ({stats.active + stats.queued})
+        </button>
+      {/if}
+      {#if hasFinished}
+        <button class="btn-ghost h-8 px-3 text-xs text-muted" onclick={() => act(() => api.clearFinishedDownloads())}>
+          <Trash2 class="size-3.5" /> Bersihkan yang selesai
+        </button>
+      {/if}
+    </div>
   </div>
 
   {#if jobs.length === 0}
@@ -227,3 +265,7 @@
     </ul>
   {/if}
 </section>
+
+{#if playlist}
+  <PlaylistDialog result={playlist} onconfirm={enqueue} onclose={() => (playlist = null)} />
+{/if}
