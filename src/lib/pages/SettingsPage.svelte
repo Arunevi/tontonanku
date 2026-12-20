@@ -1,10 +1,10 @@
 <script lang="ts">
   import { CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, LoaderCircle, Moon, RefreshCw, Sun } from "@lucide/svelte";
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
   import { api, isTauri } from "../api";
   import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
-  import type { Quality, ToolInfo, UpdateProgress } from "../types";
+  import type { Quality, ToolInfo } from "../types";
   import Segmented from "../components/Segmented.svelte";
   import ToolsSetup from "../components/ToolsSetup.svelte";
 
@@ -15,45 +15,9 @@
   const s = $derived(store.settings!);
   const qualityOptions = qualityChoices.map((q) => ({ value: q as Quality, label: qualityLabel(q) }));
 
-  // ---------- Pembaruan aplikasi ----------
-  let checking = $state(false);
-  let installing = $state(false);
-  let updateError = $state<string | null>(null);
-  let progress = $state<UpdateProgress | null>(null);
-  let unlisten: (() => void) | undefined;
-
-  async function checkUpdate() {
-    checking = true;
-    updateError = null;
-    try {
-      store.update = await api.checkAppUpdate();
-      localStorage.setItem("ttk.updateCheckedAt", String(Date.now()));
-    } catch (e) {
-      updateError = toAppError(e).message;
-    } finally {
-      checking = false;
-    }
-  }
-
-  async function installUpdate() {
-    installing = true;
-    updateError = null;
-    progress = null;
-    try {
-      await api.installAppUpdate();
-      progress = { downloaded: 0, total: null, stage: "Memasang dan membuka ulang aplikasi…" };
-    } catch (e) {
-      updateError = toAppError(e).message;
-      installing = false;
-    }
-  }
-
   onMount(async () => {
     tools = await api.toolInfo().catch(() => null);
-    unlisten = await api.onUpdateProgress((p) => (progress = p));
   });
-
-  onDestroy(() => unlisten?.());
 
   // Muat ulang versi yt-dlp setelah alat selesai diunduh.
   $effect(() => {
@@ -199,24 +163,25 @@
           ? store.update.available
             ? `Versi kamu ${store.update.current}.${store.update.assetSize ? ` Ukuran unduhan ${formatBytes(store.update.assetSize)}.` : ""}`
             : "Kamu sudah memakai versi terbaru."
-          : "Diperiksa dari halaman rilis GitHub, otomatis sekali sehari.",
+          : "Diperiksa dari halaman rilis GitHub setiap aplikasi dibuka.",
       )}
       <div class="flex shrink-0 gap-2">
         {#if store.update?.available && store.update.installable}
-          <button class="btn-primary" onclick={installUpdate} disabled={installing}>
-            {#if installing}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<CircleArrowUp class="size-4" /> Perbarui sekarang{/if}
+          <button class="btn-primary" onclick={() => store.installUpdate()} disabled={store.updateInstalling}>
+            {#if store.updateInstalling}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<CircleArrowUp class="size-4" /> Perbarui sekarang{/if}
           </button>
         {:else if store.update?.available}
           <button class="btn-primary" onclick={() => api.openReleasePage().catch((e) => store.error(e))}>
             <ExternalLink class="size-4" /> Buka halaman rilis
           </button>
         {/if}
-        <button class="btn-soft" onclick={checkUpdate} disabled={checking || installing || !isTauri}>
-          {#if checking}<LoaderCircle class="size-4 animate-spin" /> Memeriksa…{:else}<RefreshCw class="size-4" /> Periksa{/if}
+        <button class="btn-soft" onclick={() => store.checkUpdate().catch(() => {})} disabled={store.updateChecking || store.updateInstalling || !isTauri}>
+          {#if store.updateChecking}<LoaderCircle class="size-4 animate-spin" /> Memeriksa…{:else}<RefreshCw class="size-4" /> Periksa{/if}
         </button>
       </div>
     </div>
-    {#if installing && progress}
+    {#if store.updateInstalling && store.updateProgress}
+      {const progress = $derived(store.updateProgress)}
       <div class="px-6 py-4">
         <div class="flex justify-between text-xs text-muted">
           <span>{progress.stage}</span>
@@ -234,10 +199,10 @@
         <p class="mt-2 whitespace-pre-wrap select-text text-muted">{store.update.notes}</p>
       </details>
     {/if}
-    {#if updateError}
+    {#if store.updateError}
       <div class="flex items-start gap-2 px-6 py-4 text-[13px] text-accent">
         <CircleAlert class="mt-0.5 size-4 shrink-0" />
-        <p>{updateError}</p>
+        <p>{store.updateError}</p>
       </div>
     {/if}
   </section>

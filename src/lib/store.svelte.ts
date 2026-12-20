@@ -2,7 +2,7 @@
 import { api } from "./api";
 import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
-import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgress, ToolsStatus, UpdateInfo, Video } from "./types";
+import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgress, ToolsStatus, UpdateInfo, UpdateProgress, Video } from "./types";
 
 export type Route = "gallery" | "downloads" | "collections" | "settings";
 
@@ -48,6 +48,10 @@ class AppStore {
   inspecting = $state<Video | null>(null);
   subtitleJobs = $state<SubtitleJob[]>([]);
   update = $state<UpdateInfo | null>(null);
+  updateChecking = $state(false);
+  updateInstalling = $state(false);
+  updateProgress = $state<UpdateProgress | null>(null);
+  updateError = $state<string | null>(null);
   /** Status alat pengunduh (yt-dlp, ffmpeg, Deno) yang diunduh saat pertama dibuka. */
   tools = $state<ToolsStatus | null>(null);
   toolsProgress = $state<ToolsProgress | null>(null);
@@ -114,6 +118,7 @@ class AppStore {
       this.toolsProgress = p;
       if (p.error) this.toolsError = p.error;
     });
+    await api.onUpdateProgress((p) => (this.updateProgress = p));
     this.tools = await api.toolsStatus().catch(() => null);
     if (this.tools && !this.tools.ready) this.installTools();
     this.refreshSubtitleJobs();
@@ -142,20 +147,16 @@ class AppStore {
     }
   }
 
-  /** Cek pembaruan sekali sehari saat aplikasi dibuka, tanpa mengganggu bila gagal. */
+  /** Cek pembaruan setiap aplikasi dibuka, tanpa mengganggu bila gagal (mis. offline). */
   async checkUpdateQuietly() {
-    const last = Number(localStorage.getItem("ttk.updateCheckedAt") ?? 0);
-    if (Date.now() - last < 20 * 3600 * 1000) return;
     try {
-      const info = await api.checkAppUpdate();
-      localStorage.setItem("ttk.updateCheckedAt", String(Date.now()));
-      this.update = info;
+      const info = await this.checkUpdate();
       if (info.available && localStorage.getItem("ttk.updateDismissed") !== info.latest) {
         this.toast(
           {
             tone: "info",
             title: `TontonanKu ${info.latest} tersedia`,
-            message: `Versi kamu ${info.current}. Buka Pengaturan untuk memperbarui.`,
+            message: `Versi kamu ${info.current}. Tombol Perbarui ada di bawah menu kiri.`,
             action: { label: "Lihat", run: () => (this.route = "settings") },
           },
           12000,
@@ -163,6 +164,38 @@ class AppStore {
       }
     } catch {
       /* offline atau belum ada rilis: diam saja */
+    }
+  }
+
+  /** Memeriksa rilis terbaru di GitHub. Melempar error bila gagal. */
+  async checkUpdate(): Promise<UpdateInfo> {
+    this.updateChecking = true;
+    this.updateError = null;
+    try {
+      const info = await api.checkAppUpdate();
+      this.update = info;
+      return info;
+    } catch (e) {
+      this.updateError = toAppError(e).message;
+      throw e;
+    } finally {
+      this.updateChecking = false;
+    }
+  }
+
+  /** Mengunduh dan memasang versi baru, lalu aplikasi dibuka ulang. */
+  async installUpdate() {
+    if (this.updateInstalling) return;
+    this.updateInstalling = true;
+    this.updateError = null;
+    this.updateProgress = null;
+    try {
+      await api.installAppUpdate();
+      this.updateProgress = { downloaded: 0, total: null, stage: "Memasang dan membuka ulang aplikasi…" };
+    } catch (e) {
+      this.updateError = toAppError(e).message;
+      this.updateInstalling = false;
+      this.error(e, "Pembaruan gagal");
     }
   }
 

@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS subtitle_jobs (
 -- Koleksi bertingkat: koleksi bisa berada di dalam koleksi lain.
 ALTER TABLE collections ADD COLUMN parent_id INTEGER REFERENCES collections(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_collections_parent ON collections(parent_id);
+"#, r#"
+-- Resolusi di atas 1080p (VP9) kini ikut ditawarkan: hitung ulang dari .info.json.
+UPDATE videos SET available_heights = NULL;
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

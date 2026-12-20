@@ -14,12 +14,12 @@ Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-
 
 ## Fitur
 
-- **Unduh**: tempel URL video atau playlist (untuk playlist muncul pilihan: video ini saja, semua, atau pilih sendiri), pilih satu atau beberapa kualitas sekaligus (Terbaik / 1080p / 720p / 480p / 360p / Audio saja). Untuk video tunggal muncul daftar resolusi yang benar-benar tersedia di sumber, termasuk tanda resolusi yang sudah ada, jadi tautan yang sama bisa diunduh lagi dalam resolusi lain. Antrean dengan progress bar, kecepatan, sisa waktu, batal, batalkan semua, dan coba lagi. **Riwayat antrean tersimpan** dan tetap ada setelah aplikasi ditutup.
+- **Unduh**: tempel URL video atau playlist (untuk playlist muncul pilihan: video ini saja, semua, atau pilih sendiri), pilih satu atau beberapa kualitas sekaligus (Terbaik / 4K / 1440p / 1080p / 720p / 480p / 360p / Audio saja). Untuk video tunggal muncul daftar resolusi yang benar-benar tersedia di sumber, termasuk tanda resolusi yang sudah ada, jadi tautan yang sama bisa diunduh lagi dalam resolusi lain. Antrean dengan progress bar, kecepatan, sisa waktu, batal, batalkan semua, dan coba lagi. **Riwayat antrean tersimpan** dan tetap ada setelah aplikasi ditutup.
 - **Galeri**: grid thumbnail responsif, preview tanpa suara saat kursor diarahkan, cari (`/`), filter kanal/favorit/koleksi, urutkan (terbaru, judul, durasi, terakhir ditonton), banner "Lanjutkan menonton".
 - **Pemutar**: lanjut dari posisi terakhir, putar berikutnya otomatis dengan hitung mundur, pilih resolusi (resolusi yang belum diunduh tampil abu-abu dengan ikon unduh), Picture in Picture, dan **putar di latar belakang**: kembali ke galeri atau buka menu lain dan video/musik tetap jalan di pemutar mini. Tombol media keyboard dan Now Playing macOS ikut mengendalikan pemutar.
 - **Subtitle** bergaya YouTube: subtitle otomatis YouTube dirapikan agar tidak dobel, bahasa lain bisa diunduh dari menu subtitle di pemutar. Subtitle yang gagal saat mengunduh (mis. HTTP 429) masuk **antrean subtitle** dan dicoba lagi otomatis, atau bisa dicoba manual.
 - **Detail berkas**: ukuran tiap berkas, resolusi, codec, bitrate, frame rate, audio, lokasi di disk (buka di Finder/Explorer), dan hapus satu resolusi tanpa menghapus videonya.
-- **Pembaruan aplikasi**: cek rilis terbaru di GitHub Releases (otomatis sekali sehari) dan perbarui langsung dari Pengaturan.
+- **Pembaruan aplikasi**: cek rilis terbaru di GitHub Releases setiap aplikasi dibuka, lalu perbarui dari tombol di bawah menu kiri atau dari Pengaturan. Versi aplikasi tertulis di paling bawah menu.
 - **Koleksi & favorit**: playlist buatan sendiri yang bisa bertingkat (mis. Musik → nama band → album). Membuka koleksi induk menampilkan semua video di dalamnya termasuk subkoleksi; subkoleksi dibuka lewat pohon koleksi di menu kiri. Tombol hati di setiap video.
 - **Pengaturan**: folder penyimpanan, kualitas default, jumlah unduhan paralel (1–6), tombol perbarui yt-dlp, mode gelap/terang.
 - **Offline**: font, ikon, thumbnail, dan subtitle semuanya lokal. Satu-satunya akses internet adalah proses yt-dlp saat mengunduh.
@@ -141,7 +141,7 @@ npm run screenshots
 
 ## Catatan teknis
 
-- **Format video**: yt-dlp diminta mengutamakan H.264 + AAC dalam MP4 (`-S vcodec:h264,res,acodec:aac`) karena itulah yang pasti bisa diputar WKWebView. Akibatnya "Terbaik" biasanya maksimal 1080p di YouTube (resolusi di atasnya hanya tersedia dalam VP9/AV1).
+- **Format video**: sampai 1080p, yt-dlp diminta mengutamakan H.264 + AAC dalam MP4 (`-S vcodec:h264,res,acodec:aac`) karena itulah yang pasti bisa diputar WKWebView. YouTube hanya menyediakan 1440p dan 4K dalam VP9/AV1, jadi untuk "Terbaik", 1440p dan 4K aplikasi mengambil VP9 (didukung macOS 11+ dan WebView2), bukan AV1 yang hanya bisa diputar di Mac dengan chip M3 ke atas. Bila perangkat tidak bisa memutar berkas VP9, pemutar pindah ke resolusi lain yang sudah diunduh.
 - **Progress**: yt-dlp dijalankan dengan `--newline --progress-template` khusus; Rust membaca stdout baris per baris dan mengirim event `download://job` (dibatasi ±5 kali/detik) ke UI.
 - **Error**: stderr yt-dlp diklasifikasikan menjadi `invalid_url`, `disk_full`, `ytdlp` (video privat/tidak tersedia, tidak ada koneksi, format tidak ada, dsb.). Ruang disk juga dicek sebelum mulai (minimal 300 MB).
 - **Alat pengunduh**: yt-dlp, ffmpeg, ffprobe, dan Deno diunduh ke folder `bin/` di data aplikasi saat pertama dibuka (`tools.rs`). Di macOS setiap berkas diberi tanda tangan ad-hoc (`codesign -s -`) karena Apple Silicon menolak program tanpa tanda tangan. Tombol di Pengaturan menjalankan `yt-dlp -U` pada salinan itu, atau mengunduh ulang semua alat.

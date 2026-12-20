@@ -1,5 +1,19 @@
 <script lang="ts">
-  import { ChevronRight, Clapperboard, Download, Heart, Library, Moon, Settings, Sun } from "@lucide/svelte";
+  import {
+    ChevronRight,
+    CircleArrowUp,
+    CircleCheck,
+    Clapperboard,
+    Download,
+    Heart,
+    Library,
+    LoaderCircle,
+    Moon,
+    RefreshCw,
+    Settings,
+    Sun,
+  } from "@lucide/svelte";
+  import { api, isTauri } from "../api";
   import { flattenTree, pathOf } from "../collections";
   import { store, type Route } from "../store.svelte";
 
@@ -42,6 +56,23 @@
   const tree = $derived(flattenTree(store.collections, visibleExpanded));
 
   const isDark = $derived((store.settings?.theme ?? "dark") === "dark");
+
+  /** "Sudah versi terbaru" tampil sebentar setelah pemeriksaan manual. */
+  let upToDate = $state(false);
+  let upToDateTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function manualCheck() {
+    try {
+      const info = await store.checkUpdate();
+      if (!info.available) {
+        upToDate = true;
+        clearTimeout(upToDateTimer);
+        upToDateTimer = setTimeout(() => (upToDate = false), 4000);
+      }
+    } catch (e) {
+      store.error(e, "Gagal memeriksa pembaruan");
+    }
+  }
   const favActive = $derived(store.route === "gallery" && store.filter.favoritesOnly);
 </script>
 
@@ -126,5 +157,37 @@
     >
       {#if isDark}<Sun class="size-4" /> Mode terang{:else}<Moon class="size-4" /> Mode gelap{/if}
     </button>
+    {#if store.update?.available}
+      <button
+        class="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-70"
+        onclick={() => (store.update?.installable ? store.installUpdate() : api.openReleasePage().catch((e) => store.error(e)))}
+        disabled={store.updateInstalling}
+        title={store.update.installable ? "Unduh dan pasang versi baru" : "Buka halaman rilis"}
+      >
+        {#if store.updateInstalling}
+          <LoaderCircle class="size-4 animate-spin" />
+          {store.updateProgress?.total
+            ? `Mengunduh ${Math.round((store.updateProgress.downloaded / store.updateProgress.total) * 100)}%`
+            : "Memperbarui…"}
+        {:else}
+          <CircleArrowUp class="size-4" /> Perbarui ke {store.update.latest}
+        {/if}
+      </button>
+    {:else}
+      <button
+        class="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line text-xs font-medium text-muted transition-colors hover:text-fg disabled:opacity-70"
+        onclick={manualCheck}
+        disabled={store.updateChecking || !isTauri}
+      >
+        {#if store.updateChecking}
+          <LoaderCircle class="size-4 animate-spin" /> Memeriksa…
+        {:else if upToDate}
+          <CircleCheck class="size-4" /> Sudah versi terbaru
+        {:else}
+          <RefreshCw class="size-4" /> Periksa pembaruan
+        {/if}
+      </button>
+    {/if}
+    <p class="mt-3 text-center text-[11px] text-muted/70">TontonanKu v{__APP_VERSION__}</p>
   </div>
 </aside>

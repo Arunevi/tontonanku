@@ -207,6 +207,28 @@
     }
   }
 
+  /** Berkas VP9 (1440p/4K) yang tidak didukung WebView: pindah ke resolusi lain bila ada. */
+  function onMediaError() {
+    const vp9 = /^vp0?9/i.test(currentFile.vcodec ?? "");
+    if (vp9) {
+      const fallback = files
+        .filter((f) => f.filePath !== currentFile.filePath && f.label !== "audio" && !/^vp0?9/i.test(f.vcodec ?? ""))
+        .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0];
+      if (fallback) {
+        store.toast({
+          tone: "info",
+          title: `${qualityLabel(currentFile.label)} tidak bisa diputar di perangkat ini`,
+          message: `Beralih ke ${qualityLabel(fallback.label)}.`,
+        });
+        switchFile(fallback);
+        return;
+      }
+      loadError = `Perangkat ini belum bisa memutar video ${qualityLabel(currentFile.label)} (VP9). Unduh resolusi 1080p atau lebih rendah dari menu resolusi.`;
+      return;
+    }
+    loadError = "Berkas video tidak bisa diputar. Mungkin sudah dipindah atau dihapus dari disk.";
+  }
+
   function switchFile(f: VideoFile) {
     menu = null;
     if (f.filePath === currentFile.filePath) return;
@@ -599,7 +621,7 @@
           controlsVisible = true;
         }}
         onended={onEnded}
-        onerror={() => (loadError = "Berkas video tidak bisa diputar. Mungkin sudah dipindah atau dihapus dari disk.")}
+        onerror={onMediaError}
         onclick={() => (mini ? store.expandPlayer() : toggle())}
         ondblclick={() => !mini && toggleFullscreen()}
       >
