@@ -65,15 +65,6 @@ jobs:
         if: matrix.target == 'aarch64-apple-darwin'
         run: npm run check
 
-      - name: Unduh sidecar
-        run: |
-          bash scripts/fetch-sidecars.sh --target ${{ matrix.target }}
-          # Tes Rust berjalan di host Mac (arm64) dan butuh sidecar untuk host juga.
-          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
-            bash scripts/fetch-sidecars.sh --target aarch64-apple-darwin
-          fi
-          ls -lh src-tauri/binaries
-
       - name: Tes Rust
         if: matrix.target == 'aarch64-apple-darwin'
         working-directory: src-tauri
@@ -81,16 +72,6 @@ jobs:
 
       - name: Build aplikasi
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-
-      - name: Uji sidecar di dalam .app
-        if: matrix.target == 'aarch64-apple-darwin'
-        run: |
-          APP=$(ls -d src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app)
-          codesign -dv --verbose=2 "$APP/Contents/MacOS/yt-dlp" 2>&1 | grep -E "flags|Signature" || true
-          "$APP/Contents/MacOS/yt-dlp" --version
-          "$APP/Contents/MacOS/ffmpeg" -hide_banner -version | head -1
-          "$APP/Contents/MacOS/ffprobe" -hide_banner -version | head -1
-          "$APP/Contents/MacOS/deno" --version
 
       # DMG bawaan Tauri memakai kompresi zlib (UDZO). LZMA (ULMO, macOS 10.15+)
       # membuat berkas unduhan jauh lebih kecil tanpa mengubah isi aplikasi.
@@ -109,7 +90,6 @@ jobs:
           B=src-tauri/target/${{ matrix.target }}/release/bundle
           if [ "$RUNNER_OS" = "macOS" ]; then
             du -sh "$B"/macos/*.app "$B"/dmg/*.dmg
-            du -h "$B"/macos/*.app/Contents/MacOS/* | sort -h
           else
             ls -l "$B"/nsis/
           fi

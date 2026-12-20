@@ -42,7 +42,7 @@ Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-
 ## Stack
 
 - **Tauri 2** (Rust) + **Svelte 5** (runes) + **TypeScript** + **Tailwind CSS 4** (Vite).
-- **yt-dlp**, **ffmpeg/ffprobe**, dan **Deno** sebagai [sidecar Tauri](https://v2.tauri.app/develop/sidecar/). Deno dibutuhkan yt-dlp untuk memecahkan tantangan JavaScript YouTube.
+- **yt-dlp**, **ffmpeg/ffprobe**, dan **Deno** tidak ikut di penginstal (supaya kecil). Saat aplikasi pertama kali dibuka, alat ini diunduh otomatis dari rilis resminya di GitHub ke folder data aplikasi, dengan progres yang terlihat dan tombol coba lagi bila offline. Deno dibutuhkan yt-dlp untuk memecahkan tantangan JavaScript YouTube.
 - **SQLite** lewat `rusqlite` (bundled) untuk metadata: judul, kanal, durasi, resolusi, ukuran, path berkas, thumbnail lokal, subtitle, tanggal unduh, posisi terakhir, favorit, koleksi.
 
 ```
@@ -59,10 +59,13 @@ src-tauri/src/
   db.rs                  Skema SQLite, migrasi, query (+ tes)
   downloader/mod.rs      Antrean, paralelisme, batal/coba lagi, event progress
   downloader/ytdlp.rs    Argumen yt-dlp, parsing progress, klasifikasi error (+ tes)
-  library.rs             Izin asset protocol, hapus berkas
+  downloader/subtitles.rs Antrean subtitle dan unduh ulang
+  library.rs             Izin asset protocol, hapus berkas, inspeksi (ffprobe)
+  tools.rs               Unduh alat (yt-dlp, ffmpeg, Deno) saat pertama dibuka
+  updater.rs             Pembaruan aplikasi dari GitHub Releases
+  net.rs                 Unduhan HTTP lewat curl sistem
   error.rs               AppError → { kind, message } untuk UI
 scripts/
-  fetch-sidecars.sh      Unduh binary sidecar otomatis
   screenshots.mjs        Ambil screenshot UI (Playwright, backend tiruan)
 ```
 
@@ -81,16 +84,10 @@ scripts/
    ```bash
    npm install
    ```
-5. **Binary sidecar** (yt-dlp, ffmpeg, ffprobe, deno)
-   ```bash
-   npm run sidecars
-   ```
-   Script mendeteksi target mesin (`rustc -vV`) dan menaruh berkas di `src-tauri/binaries/` dengan nama seperti `yt-dlp-aarch64-apple-darwin`. Sumbernya:
-   - yt-dlp: [github.com/yt-dlp/yt-dlp/releases](https://github.com/yt-dlp/yt-dlp/releases) (`yt-dlp_macos`, universal)
-   - ffmpeg & ffprobe: [github.com/eugeneware/ffmpeg-static/releases](https://github.com/eugeneware/ffmpeg-static/releases) (static build). Jika gagal, script memakai `ffmpeg` dari sistem (`brew install ffmpeg`).
-   - Deno: [github.com/denoland/deno/releases](https://github.com/denoland/deno/releases)
-
-   Ingin mengambil manual? Unduh keempat binary di atas, beri nama `<nama>-<target-triple>` (contoh `ffmpeg-aarch64-apple-darwin`), taruh di `src-tauri/binaries/`, lalu `chmod +x`.
+Alat pengunduh tidak perlu disiapkan manual: aplikasi mengunduhnya sendiri saat pertama dibuka (butuh internet sekali, sekitar 130 MB) ke `~/Library/Application Support/id.tontonanku.app/bin/` (Windows: `%LOCALAPPDATA%\id.tontonanku.app\bin\`). Sumbernya:
+- yt-dlp: [github.com/yt-dlp/yt-dlp/releases](https://github.com/yt-dlp/yt-dlp/releases)
+- ffmpeg & ffprobe: [github.com/eugeneware/ffmpeg-static/releases](https://github.com/eugeneware/ffmpeg-static/releases) (static build)
+- Deno: [github.com/denoland/deno/releases](https://github.com/denoland/deno/releases)
 
 ## Menjalankan
 
@@ -109,22 +106,13 @@ npm run tauri build
 
 # Intel
 rustup target add x86_64-apple-darwin
-bash scripts/fetch-sidecars.sh --target x86_64-apple-darwin
 npm run tauri build -- --target x86_64-apple-darwin
-
-# Universal (Apple Silicon + Intel)
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-bash scripts/fetch-sidecars.sh --target universal-apple-darwin
-npm run tauri build -- --target universal-apple-darwin
 ```
-
-Build terpisah per arsitektur menghasilkan `.dmg` sekitar separuh ukuran build universal, karena setiap sidecar hanya berisi satu arsitektur.
 
 ## Build untuk Windows
 
 ```powershell
 npm install
-bash scripts/fetch-sidecars.sh --target x86_64-pc-windows-msvc   # lewat Git Bash
 npm run tauri build -- --bundles nsis
 ```
 
@@ -156,8 +144,8 @@ npm run screenshots
 - **Format video**: yt-dlp diminta mengutamakan H.264 + AAC dalam MP4 (`-S vcodec:h264,res,acodec:aac`) karena itulah yang pasti bisa diputar WKWebView. Akibatnya "Terbaik" biasanya maksimal 1080p di YouTube (resolusi di atasnya hanya tersedia dalam VP9/AV1).
 - **Progress**: yt-dlp dijalankan dengan `--newline --progress-template` khusus; Rust membaca stdout baris per baris dan mengirim event `download://job` (dibatasi ±5 kali/detik) ke UI.
 - **Error**: stderr yt-dlp diklasifikasikan menjadi `invalid_url`, `disk_full`, `ytdlp` (video privat/tidak tersedia, tidak ada koneksi, format tidak ada, dsb.). Ruang disk juga dicek sebelum mulai (minimal 300 MB).
-- **Pembaruan yt-dlp**: saat pertama dipakai, yt-dlp bawaan disalin ke `~/Library/Application Support/id.tontonanku.app/bin/`. Tombol di Pengaturan menjalankan `yt-dlp -U` pada salinan itu, jadi bundle `.app` tidak diubah.
-- **Penandatanganan**: build ditandatangani ad-hoc tanpa hardened runtime. yt-dlp_macos adalah binary PyInstaller yang memuat Python.framework milik tim lain, dan hardened runtime akan menolaknya ("different Team IDs").
+- **Alat pengunduh**: yt-dlp, ffmpeg, ffprobe, dan Deno diunduh ke folder `bin/` di data aplikasi saat pertama dibuka (`tools.rs`). Di macOS setiap berkas diberi tanda tangan ad-hoc (`codesign -s -`) karena Apple Silicon menolak program tanpa tanda tangan. Tombol di Pengaturan menjalankan `yt-dlp -U` pada salinan itu, atau mengunduh ulang semua alat.
+- **Penandatanganan**: build ditandatangani ad-hoc tanpa hardened runtime.
 - **Akses berkas**: video diputar lewat asset protocol Tauri; folder unduhan didaftarkan ke scope saat aplikasi mulai dan saat folder diganti.
 - **Panic**: profil rilis memakai `panic = "unwind"`. Dengan `abort`, exception Objective-C dari WebKit saat permintaan video dibatalkan (pindah video, PiP, seek) membuat aplikasi langsung tertutup.
 - **Banyak resolusi**: tabel `video_files` menyimpan semua berkas per video. Resolusi tambahan diberi akhiran nama (`judul [id] 720p.mp4`) dan tidak mengunduh ulang thumbnail/subtitle. Dua kualitas dari video yang sama diunduh bergiliran.

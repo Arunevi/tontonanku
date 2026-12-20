@@ -207,3 +207,28 @@ export interface UpdateProgress {
   total: number | null;
   stage: string;
 }
+
+export interface ToolState {
+  name: string;
+  label: string;
+  ready: boolean;
+}
+
+export interface ToolsStatus {
+  ready: boolean;
+  installing: boolean;
+  tools: ToolState[];
+  folder: string | null;
+}
+
+export interface ToolsProgress {
+  tool: string;
+  label: string;
+  index: number;
+  count: number;
+  downloaded: number;
+  total: number | null;
+  stage: string;
+  done: boolean;
+  error: string | null;
+}

@@ -75,16 +75,7 @@ pub fn pick_asset<'a>(names: &[&'a str], os: &str, arch: &str) -> Option<&'a str
     })
 }
 
-fn curl() -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut c = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    c
-}
+use crate::net::curl;
 
 fn fetch_latest() -> AppResult<serde_json::Value> {
     let out = curl()

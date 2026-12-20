@@ -6,7 +6,9 @@ mod db;
 mod downloader;
 mod error;
 mod library;
+mod net;
 mod state;
+mod tools;
 mod updater;
 
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ pub fn run() {
             let handle = app.handle();
             let data_dir = handle.path().app_data_dir()?;
             let db = db::Db::open(&data_dir.join("tontonanku.db"))?;
+            // Alat pengunduh (yt-dlp, ffmpeg, Deno) diunduh ke sini saat pertama dibuka.
+            tools::init(handle.path().app_local_data_dir()?.join("bin"));
 
             let default_dir: PathBuf = handle
                 .path()
@@ -78,6 +82,8 @@ pub fn run() {
             commands::tool_info,
             commands::update_ytdlp,
             commands::check_app_update,
+            commands::tools_status,
+            commands::install_tools,
             commands::install_app_update,
             commands::open_release_page,
         ])

@@ -83,67 +83,33 @@ impl<'de> Deserialize<'de> for Quality {
     }
 }
 
-/// Lokasi binary pendamping (ffmpeg, ffprobe, deno). Tauri menaruh sidecar
-/// di folder yang sama dengan executable utama, tanpa akhiran target triple.
-pub fn sidecar_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+/// Path yt-dlp yang dipakai aplikasi (diunduh saat pertama dibuka; lihat `tools`).
+/// `yt-dlp -U` memperbarui salinan ini di folder data aplikasi.
+pub fn ytdlp_path(_app: &tauri::AppHandle) -> Option<PathBuf> {
+    crate::tools::path(crate::tools::Tool::YtDlp)
 }
 
-fn exe_name(base: &str) -> String {
-    if cfg!(windows) {
-        format!("{base}.exe")
-    } else {
-        base.to_string()
-    }
-}
-
-/// Path yt-dlp yang dipakai aplikasi. Saat pertama kali dijalankan, sidecar
-/// bawaan disalin ke folder data aplikasi yang bisa ditulis, supaya
-/// `yt-dlp -U` bisa memperbarui dirinya sendiri tanpa menyentuh bundle .app.
-pub fn ytdlp_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
-    let bin_dir = app.path().app_local_data_dir().ok()?.join("bin");
-    let target = bin_dir.join(exe_name("yt-dlp"));
-    if target.exists() {
-        return Some(target);
-    }
-    let bundled = sidecar_dir()?.join(exe_name("yt-dlp"));
-    if !bundled.exists() {
-        return None;
-    }
-    std::fs::create_dir_all(&bin_dir).ok()?;
-    std::fs::copy(&bundled, &target).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
-    }
-    Some(target)
-}
-
-/// Membuat perintah yt-dlp (salinan yang bisa diperbarui, atau sidecar bawaan).
+/// Membuat perintah yt-dlp. Gagal bila alat belum diunduh.
 pub fn command(app: &tauri::AppHandle) -> Result<tauri_plugin_shell::process::Command, AppError> {
     use tauri_plugin_shell::ShellExt;
-    Ok(match ytdlp_path(app) {
-        Some(path) => app.shell().command(path),
-        None => app.shell().sidecar("yt-dlp")?,
-    })
+    let path = ytdlp_path(app).ok_or_else(|| crate::tools::missing_error(crate::tools::Tool::YtDlp))?;
+    Ok(app.shell().command(path))
 }
 
 /// Argumen umum yang dipakai di setiap pemanggilan yt-dlp.
 fn common_args() -> Vec<String> {
+    use crate::tools::{path, Tool};
     let mut args = vec!["--no-colors".to_string(), "--no-warnings".to_string()];
-    if let Some(dir) = sidecar_dir() {
-        if dir.join(exe_name("ffmpeg")).exists() {
+    if let Some(ffmpeg) = path(Tool::Ffmpeg) {
+        if let Some(dir) = ffmpeg.parent() {
             args.push("--ffmpeg-location".into());
             args.push(dir.to_string_lossy().into_owned());
         }
-        let deno = dir.join(exe_name("deno"));
-        if deno.exists() {
-            // YouTube kini butuh runtime JavaScript untuk memecahkan tantangan JS.
-            args.push("--js-runtimes".into());
-            args.push(format!("deno:{}", deno.to_string_lossy()));
-        }
+    }
+    if let Some(deno) = path(Tool::Deno) {
+        // YouTube kini butuh runtime JavaScript untuk memecahkan tantangan JS.
+        args.push("--js-runtimes".into());
+        args.push(format!("deno:{}", deno.to_string_lossy()));
     }
     args
 }

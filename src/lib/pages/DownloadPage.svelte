@@ -27,6 +27,9 @@
   import type { AppError, DownloadJob, Entry, InspectResult, Quality } from "../types";
   import PlaylistDialog from "../components/PlaylistDialog.svelte";
   import ResolutionDialog from "../components/ResolutionDialog.svelte";
+  import ToolsSetup from "../components/ToolsSetup.svelte";
+
+  const toolsReady = $derived(store.tools?.ready ?? true);
 
   let url = $state("");
   /** Kualitas yang dipilih di form; boleh lebih dari satu. */
@@ -143,7 +146,11 @@
   <p class="mt-1 text-sm text-muted">Tempel tautan video atau playlist. Hasilnya tersimpan di perangkatmu dan bisa diputar tanpa internet.</p>
 </header>
 
-<form class="card relative mt-8 overflow-hidden p-6" onsubmit={submit}>
+{#if !toolsReady}
+  <div class="mt-8"><ToolsSetup compact /></div>
+{/if}
+
+<form class="card relative mt-8 overflow-hidden p-6 {toolsReady ? '' : 'pointer-events-none opacity-50'}" onsubmit={submit}>
   <div class="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-accent/20 blur-3xl"></div>
   <div class="relative flex gap-3">
     <div class="relative flex-1">
@@ -161,7 +168,7 @@
         <ClipboardPaste class="size-4" /> Tempel
       </button>
     </div>
-    <button class="btn-primary h-13 px-7 text-[15px]" type="submit" disabled={busy}>
+    <button class="btn-primary h-13 px-7 text-[15px]" type="submit" disabled={busy || !toolsReady}>
       {#if busy}
         <LoaderCircle class="size-4 animate-spin" /> Membaca tautan…
       {:else}

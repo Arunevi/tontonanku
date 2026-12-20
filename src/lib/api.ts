@@ -13,6 +13,8 @@ import type {
   SubtitleJob,
   SubtitleOption,
   ToolInfo,
+  ToolsProgress,
+  ToolsStatus,
   UpdateInfo,
   UpdateProgress,
   Video,
@@ -47,6 +49,8 @@ export interface Backend {
   listSubtitleJobs(): Promise<SubtitleJob[]>;
   retrySubtitleJob(id: string, langs: string): Promise<void>;
   removeSubtitleJob(id: string, langs: string): Promise<void>;
+  toolsStatus(): Promise<ToolsStatus>;
+  installTools(force?: boolean): Promise<ToolsStatus>;
   checkAppUpdate(): Promise<UpdateInfo>;
   installAppUpdate(): Promise<void>;
   openReleasePage(): Promise<void>;
@@ -69,6 +73,7 @@ export interface Backend {
   onLibraryChanged(cb: () => void): Promise<Unlisten>;
   onSubtitlesChanged(cb: () => void): Promise<Unlisten>;
   onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<Unlisten>;
+  onToolsProgress(cb: (p: ToolsProgress) => void): Promise<Unlisten>;
 }
 
 async function createTauriBackend(): Promise<Backend> {
@@ -100,6 +105,8 @@ async function createTauriBackend(): Promise<Backend> {
     listSubtitleJobs: () => invoke("list_subtitle_jobs"),
     retrySubtitleJob: (id, langs) => invoke("retry_subtitle_job", { id, langs }),
     removeSubtitleJob: (id, langs) => invoke("remove_subtitle_job", { id, langs }),
+    toolsStatus: () => invoke("tools_status"),
+    installTools: (force) => invoke("install_tools", { force: force ?? false }),
     checkAppUpdate: () => invoke("check_app_update"),
     installAppUpdate: () => invoke("install_app_update"),
     openReleasePage: () => invoke("open_release_page"),
@@ -126,6 +133,7 @@ async function createTauriBackend(): Promise<Backend> {
     onLibraryChanged: (cb) => listen("library://changed", () => cb()),
     onSubtitlesChanged: (cb) => listen("subtitles://changed", () => cb()),
     onUpdateProgress: (cb) => listen<UpdateProgress>("update://progress", (e) => cb(e.payload)),
+    onToolsProgress: (cb) => listen<ToolsProgress>("tools://progress", (e) => cb(e.payload)),
   };
 }
 

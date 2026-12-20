@@ -286,13 +286,12 @@ pub async fn tool_info(app: AppHandle) -> ToolInfo {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
         Err(_) => None,
     };
-    let dir = downloader::ytdlp::sidecar_dir();
-    let has = |name: &str| {
-        dir.as_ref()
-            .map(|d| d.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }).exists())
-            .unwrap_or(false)
-    };
-    ToolInfo { ytdlp_version: version, ffmpeg_found: has("ffmpeg"), deno_found: has("deno") }
+    use crate::tools::{path, Tool};
+    ToolInfo {
+        ytdlp_version: version,
+        ffmpeg_found: path(Tool::Ffmpeg).is_some(),
+        deno_found: path(Tool::Deno).is_some(),
+    }
 }
 
 #[tauri::command]
@@ -312,6 +311,20 @@ pub async fn update_ytdlp(app: AppHandle) -> AppResult<String> {
             other => other,
         })
     }
+}
+
+// ---------- Alat pengunduh ----------
+
+#[tauri::command]
+pub fn tools_status() -> crate::tools::ToolsStatus {
+    crate::tools::status()
+}
+
+/// Mengunduh alat yang belum ada (`force` = unduh ulang semuanya).
+#[tauri::command]
+pub async fn install_tools(app: AppHandle, force: Option<bool>) -> AppResult<crate::tools::ToolsStatus> {
+    crate::tools::install(&app, force.unwrap_or(false)).await?;
+    Ok(crate::tools::status())
 }
 
 // ---------- Pembaruan aplikasi ----------

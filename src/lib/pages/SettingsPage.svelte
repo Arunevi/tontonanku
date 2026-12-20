@@ -6,6 +6,7 @@
   import { store } from "../store.svelte";
   import type { Quality, ToolInfo, UpdateProgress } from "../types";
   import Segmented from "../components/Segmented.svelte";
+  import ToolsSetup from "../components/ToolsSetup.svelte";
 
   let tools = $state<ToolInfo | null>(null);
   let updating = $state(false);
@@ -53,6 +54,11 @@
   });
 
   onDestroy(() => unlisten?.());
+
+  // Muat ulang versi yt-dlp setelah alat selesai diunduh.
+  $effect(() => {
+    if (store.tools?.ready && !store.tools.installing) api.toolInfo().then((t) => (tools = t)).catch(() => {});
+  });
 
   async function pickFolder() {
     try {
@@ -151,8 +157,11 @@
 
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Mesin pengunduh</h2>
+    {#if store.tools && !store.tools.ready}
+      <div class="px-6 py-5"><ToolsSetup /></div>
+    {/if}
     <div class="flex items-center gap-6 px-6 py-5">
-      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Tidak ditemukan — jalankan `npm run sidecars`.")}
+      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Belum terpasang. Unduh alat pengunduh di atas.")}
       <button class="btn-soft" onclick={updateYtdlp} disabled={updating || !tools?.ytdlpVersion}>
         {#if updating}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<RefreshCw class="size-4" /> Perbarui yt-dlp{/if}
       </button>
@@ -171,6 +180,14 @@
         </span>
       {/each}
     </div>
+    {#if store.tools?.ready}
+      <div class="flex items-center gap-6 px-6 py-5">
+        {@render row("Unduh ulang alat", "Pakai bila yt-dlp, ffmpeg, atau Deno rusak atau terhapus.")}
+        <button class="btn-soft shrink-0" onclick={() => store.installTools(true)} disabled={store.tools.installing || !isTauri}>
+          {#if store.tools.installing}<LoaderCircle class="size-4 animate-spin" /> Mengunduh…{:else}<RefreshCw class="size-4" /> Unduh ulang{/if}
+        </button>
+      </div>
+    {/if}
   </section>
 
   <section class="card divide-y divide-line">

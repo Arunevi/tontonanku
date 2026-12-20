@@ -129,6 +129,10 @@ pub async fn download_now(app: &AppHandle, video_id: &str, langs: &str) -> AppRe
 
 /// Menjalankan antrean subtitle yang sudah waktunya dicoba (satu per satu).
 pub async fn run_pending(app: &AppHandle) {
+    // Tunggu sampai alat pengunduh terpasang (diunduh saat pertama dibuka).
+    if crate::tools::path(crate::tools::Tool::YtDlp).is_none() {
+        return;
+    }
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }

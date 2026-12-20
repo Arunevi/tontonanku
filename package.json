@@ -10,7 +10,6 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
-    "sidecars": "bash scripts/fetch-sidecars.sh",
     "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {

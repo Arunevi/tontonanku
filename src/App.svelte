@@ -10,6 +10,8 @@
   import SettingsPage from "./lib/pages/SettingsPage.svelte";
   import Player from "./lib/pages/Player.svelte";
   import InspectDialog from "./lib/components/InspectDialog.svelte";
+  import Modal from "./lib/components/Modal.svelte";
+  import ToolsSetup from "./lib/components/ToolsSetup.svelte";
 
   let ready = $state(false);
   let failed = $state<string | null>(null);
@@ -71,6 +73,16 @@
     {#key store.player.video.id}
       <Player />
     {/key}
+  {/if}
+  {#if store.tools && !store.tools.ready && !store.toolsDialogHidden}
+    <Modal title="Selamat datang di TontonanKu" onclose={() => (store.toolsDialogHidden = true)} width="max-w-lg">
+      <ToolsSetup />
+      <div class="mt-4 flex justify-start">
+        <button class="btn-ghost h-9 text-muted" onclick={() => (store.toolsDialogHidden = true)}>
+          {store.tools.installing ? "Lanjut di latar belakang" : "Nanti saja"}
+        </button>
+      </div>
+    </Modal>
   {/if}
   {#if store.inspecting}
     <InspectDialog video={store.inspecting} onclose={() => (store.inspecting = null)} />

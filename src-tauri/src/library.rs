@@ -129,13 +129,7 @@ fn base_info(path: &Path, kind: &str, label: &str) -> FileInspection {
 
 fn ffprobe_command(app: &AppHandle) -> Option<tauri_plugin_shell::process::Command> {
     use tauri_plugin_shell::ShellExt;
-    let dir = crate::downloader::ytdlp::sidecar_dir()?;
-    let exe = dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
-    if exe.exists() {
-        Some(app.shell().command(exe))
-    } else {
-        app.shell().sidecar("ffprobe").ok()
-    }
+    crate::tools::path(crate::tools::Tool::Ffprobe).map(|exe| app.shell().command(exe))
 }
 
 fn num_str(v: &serde_json::Value) -> Option<f64> {

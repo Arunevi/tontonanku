@@ -49,12 +49,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": [
-      "binaries/yt-dlp",
-      "binaries/ffmpeg",
-      "binaries/ffprobe",
-      "binaries/deno"
-    ],
     "windows": {
       "nsis": {
         "installMode": "currentUser"

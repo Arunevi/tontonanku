@@ -2,7 +2,7 @@
 import { api } from "./api";
 import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
-import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, UpdateInfo, Video } from "./types";
+import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgress, ToolsStatus, UpdateInfo, Video } from "./types";
 
 export type Route = "gallery" | "downloads" | "collections" | "settings";
 
@@ -48,6 +48,12 @@ class AppStore {
   inspecting = $state<Video | null>(null);
   subtitleJobs = $state<SubtitleJob[]>([]);
   update = $state<UpdateInfo | null>(null);
+  /** Status alat pengunduh (yt-dlp, ffmpeg, Deno) yang diunduh saat pertama dibuka. */
+  tools = $state<ToolsStatus | null>(null);
+  toolsProgress = $state<ToolsProgress | null>(null);
+  toolsError = $state<string | null>(null);
+  /** Dialog penyiapan alat ditutup pengguna (unduhan tetap jalan di latar). */
+  toolsDialogHidden = $state(false);
   toasts = $state<Toast[]>([]);
 
   activeDownloads = $derived(
@@ -104,8 +110,28 @@ class AppStore {
     });
     await api.onLibraryChanged(() => this.bumpLibrary());
     await api.onSubtitlesChanged(() => this.refreshSubtitleJobs());
+    await api.onToolsProgress((p) => {
+      this.toolsProgress = p;
+      if (p.error) this.toolsError = p.error;
+    });
+    this.tools = await api.toolsStatus().catch(() => null);
+    if (this.tools && !this.tools.ready) this.installTools();
     this.refreshSubtitleJobs();
     this.checkUpdateQuietly();
+  }
+
+  /** Mengunduh alat yang belum ada (atau semuanya bila `force`). */
+  async installTools(force = false) {
+    this.toolsError = null;
+    this.toolsProgress = null;
+    if (this.tools) this.tools = { ...this.tools, installing: true };
+    try {
+      this.tools = await api.installTools(force);
+      if (this.tools.ready) this.toast({ tone: "success", title: "Alat pengunduh siap", message: "Sekarang kamu bisa mengunduh video." });
+    } catch (e) {
+      this.toolsError = toAppError(e).message;
+      this.tools = await api.toolsStatus().catch(() => this.tools);
+    }
   }
 
   async refreshSubtitleJobs() {

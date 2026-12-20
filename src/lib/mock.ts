@@ -332,6 +332,21 @@ export function createMockBackend(): Backend {
       subtitleJobs = subtitleJobs.filter((j) => !(j.videoId === id && j.langs === langs));
       subListeners.forEach((cb) => cb());
     },
+    toolsStatus: async () => ({
+      ready: true,
+      installing: false,
+      folder: "/Users/kamu/Library/Application Support/id.tontonanku.app/bin",
+      tools: [
+        { name: "yt-dlp", label: "yt-dlp (pengunduh video)", ready: true },
+        { name: "ffmpeg", label: "ffmpeg (penggabung video dan audio)", ready: true },
+        { name: "ffprobe", label: "ffprobe (pembaca detail berkas)", ready: true },
+        { name: "deno", label: "Deno (dibutuhkan YouTube)", ready: true },
+      ],
+    }),
+    async installTools() {
+      await delay(500);
+      return this.toolsStatus();
+    },
     checkAppUpdate: async () => ({
       current: "0.1.2",
       latest: "0.2.0",
@@ -398,5 +413,6 @@ export function createMockBackend(): Backend {
     onLibraryChanged: async (cb) => (libListeners.add(cb), () => libListeners.delete(cb)),
     onSubtitlesChanged: async (cb) => (subListeners.add(cb), () => subListeners.delete(cb)),
     onUpdateProgress: async () => () => {},
+    onToolsProgress: async () => () => {},
   };
 }
