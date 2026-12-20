@@ -1,7 +1,7 @@
 {
   "name": "tontonanku",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
   "description": "TontonanKu — unduh video ke penyimpanan lokal dan tonton kapan saja tanpa internet.",
   "scripts": {
@@ -10,7 +10,6 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
-    "sidecars": "bash scripts/fetch-sidecars.sh",
     "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {

@@ -1,0 +1,161 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            arch: apple-silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - name: macOS (Intel)
+            arch: intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - name: Windows (x64)
+            arch: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Cache dependensi Rust per target. Tetap disimpan walau build gagal,
+      # supaya percobaan berikutnya tidak mengompilasi ulang semua crate.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Pasang dependensi
+        run: npm ci
+
+      - name: Periksa frontend
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: npm run check
+
+      - name: Tes Rust
+        if: matrix.target == 'aarch64-apple-darwin'
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build aplikasi
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      # DMG bawaan Tauri memakai kompresi zlib (UDZO). LZMA (ULMO, macOS 10.15+)
+      # membuat berkas unduhan jauh lebih kecil tanpa mengubah isi aplikasi.
+      - name: Kecilkan DMG (LZMA)
+        if: runner.os == 'macOS'
+        run: |
+          for f in src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg; do
+            before=$(du -h "$f" | cut -f1)
+            hdiutil convert "$f" -format ULMO -o "${f%.dmg}.lzma.dmg"
+            mv -f "${f%.dmg}.lzma.dmg" "$f"
+            echo "$(basename "$f"): $before -> $(du -h "$f" | cut -f1)"
+          done
+
+      - name: Ukuran hasil build
+        run: |
+          B=src-tauri/target/${{ matrix.target }}/release/bundle
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            du -sh "$B"/macos/*.app "$B"/dmg/*.dmg
+          else
+            ls -l "$B"/nsis/
+          fi
+
+      - name: Unggah hasil build
+        uses: actions/upload-artifact@v7
+        with:
+          name: TontonanKu-${{ matrix.arch }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  # Rilis diterbitkan otomatis saat push ke main jika versi di tauri.conf.json
+  # belum punya tag (mis. naikkan versi ke 0.2.0 → rilis v0.2.0), atau saat tag v* di-push.
+  release:
+    name: Terbitkan GitHub Release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tentukan tag rilis
+        id: tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              echo "Tag $TAG sudah ada, tidak ada rilis baru."
+              TAG=""
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        if: steps.tag.outputs.tag != ''
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        if: steps.tag.outputs.tag != ''
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: TontonanKu ${{ steps.tag.outputs.tag }}
+          files: |
+            dist/*.dmg
+            dist/*-setup.exe
+          generate_release_notes: true
+          body: |
+            Unduh sesuai perangkatmu:
+            - **aarch64.dmg** → Mac Apple Silicon (M1/M2/M3/M4)
+            - **x64.dmg** → Mac Intel
+            - **x64-setup.exe** → Windows 10/11 (64-bit)
+
+            Versi yang punya menu **Pengaturan → Pembaruan aplikasi** bisa memperbarui langsung dari aplikasi.
+
+            Aplikasi belum ditandatangani sertifikat. Di Mac, saat pertama dibuka: klik kanan → **Buka**,
+            atau jalankan `xattr -dr com.apple.quarantine /Applications/TontonanKu.app`.
+            Di Windows, bila SmartScreen muncul: **More info → Run anyway**.

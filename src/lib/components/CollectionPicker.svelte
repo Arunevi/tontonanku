@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, Plus } from "@lucide/svelte";
   import { api } from "../api";
+  import { flattenTree } from "../collections";
   import { store } from "../store.svelte";
   import type { Video } from "../types";
   import Modal from "./Modal.svelte";
@@ -37,9 +38,14 @@
 <Modal title="Simpan ke koleksi" {onclose}>
   <p class="-mt-2 mb-4 line-clamp-1 text-sm text-muted">{video.title}</p>
   <div class="flex max-h-72 flex-col gap-1 overflow-y-auto">
-    {#each store.collections as c (c.id)}
+    {#each flattenTree(store.collections) as row (row.collection.id)}
+      {const c = $derived(row.collection)}
       {const on = $derived(video.collectionIds.includes(c.id))}
-      <button class="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm hover:bg-fg/5" onclick={() => toggle(c.id)}>
+      <button
+        class="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm hover:bg-fg/5"
+        style="padding-left: {12 + row.depth * 20}px"
+        onclick={() => toggle(c.id)}
+      >
         <span
           class="grid size-5 place-items-center rounded-md border transition-colors {on
             ? 'border-accent bg-accent text-white'

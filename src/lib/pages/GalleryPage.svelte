@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { ArrowDownWideNarrow, Download, Heart, Play, Search, Tv, X } from "@lucide/svelte";
+  import { ArrowDownWideNarrow, ChevronRight, Download, FolderPlus, Heart, Play, Search, Tv, X } from "@lucide/svelte";
+  import { childrenOf, descendantIds, pathOf } from "../collections";
+  import Modal from "../components/Modal.svelte";
   import { api } from "../api";
   import { formatDuration } from "../format";
   import { store } from "../store.svelte";
@@ -42,6 +44,26 @@
   }
 
   const collection = $derived(store.collections.find((c) => c.id === store.filter.collectionId) ?? null);
+  const crumbs = $derived(collection ? pathOf(store.collections, collection.id) : []);
+  const subCount = $derived(collection ? descendantIds(store.collections, collection.id).size - 1 : 0);
+  const directChildren = $derived(collection ? childrenOf(store.collections, collection.id) : []);
+
+  let creatingSub = $state(false);
+  let subName = $state("");
+
+  async function createSub(e: SubmitEvent) {
+    e.preventDefault();
+    if (!collection || !subName.trim()) return;
+    try {
+      await api.createCollection(subName, collection.id);
+      store.toast({ tone: "success", title: "Subkoleksi dibuat", message: `${subName.trim()} di dalam ${collection.name}` });
+      subName = "";
+      creatingSub = false;
+      await store.refreshMeta();
+    } catch (err) {
+      store.error(err);
+    }
+  }
   const isDefaultView = $derived(
     !store.filter.search && !store.filter.channel && !store.filter.favoritesOnly && store.filter.collectionId == null,
   );
@@ -100,13 +122,26 @@
 <header class="flex items-end justify-between gap-6 {hero ? '' : 'pt-4'}">
   <div>
     {#if collection}
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-accent">Koleksi</p>
+      <nav class="flex flex-wrap items-center gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent" aria-label="Lokasi koleksi">
+        <button class="hover:underline" onclick={() => (store.route = "collections")}>Koleksi</button>
+        {#each crumbs.slice(0, -1) as c (c.id)}
+          <ChevronRight class="size-3" />
+          <button class="hover:underline" onclick={() => store.openCollection(c.id)}>{c.name}</button>
+        {/each}
+      </nav>
     {/if}
     <h1 class="page-title">{heading}</h1>
     <p class="mt-1 text-sm text-muted">
-      {videos.length} video · {formatDuration(totalDuration)} total tontonan
+      {videos.length} video · {formatDuration(totalDuration)} total tontonan{subCount
+        ? ` · termasuk ${subCount} subkoleksi (buka lewat menu kiri)`
+        : ""}
     </p>
   </div>
+  {#if collection}
+    <button class="btn-soft ml-auto shrink-0" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
+      <FolderPlus class="size-4" /> Subkoleksi
+    </button>
+  {/if}
   <div class="relative w-80">
     <Search class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
     <input
@@ -204,9 +239,24 @@
         onfavorite={() => store.toggleFavorite(v)}
         oncollect={() => (collecting = v)}
         ondelete={() => (deleting = v)}
+        oninspect={() => (store.inspecting = v)}
       />
     {/each}
   </div>
+{/if}
+
+{#if creatingSub && collection}
+  <Modal title="Subkoleksi baru di {collection.name}" onclose={() => (creatingSub = false)}>
+    {#if directChildren.length}
+      <p class="-mt-2 mb-3 text-xs text-muted">Sudah ada: {directChildren.map((c) => c.name).join(", ")}</p>
+    {/if}
+    <form class="flex gap-2" onsubmit={createSub}>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input class="input h-10" bind:value={subName} placeholder="mis. nama band" maxlength="80" autofocus />
+      <button class="btn-primary h-10 shrink-0" type="submit" disabled={!subName.trim()}>Buat</button>
+    </form>
+    <p class="mt-3 text-xs text-muted">Video di subkoleksi ikut tampil saat {collection.name} dibuka.</p>
+  </Modal>
 {/if}
 
 {#if collecting}

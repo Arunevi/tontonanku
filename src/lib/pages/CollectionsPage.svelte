@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Check, Clapperboard, Pencil, Plus, Trash2, X } from "@lucide/svelte";
+  import { Check, Clapperboard, FolderInput, Pencil, Plus, Trash2, X } from "@lucide/svelte";
   import { api } from "../api";
+  import { childrenOf, descendantIds, flattenTree } from "../collections";
   import { store } from "../store.svelte";
   import type { Collection } from "../types";
   import Modal from "../components/Modal.svelte";
@@ -10,12 +11,32 @@
   let editingId = $state<number | null>(null);
   let editName = $state("");
   let deleting = $state<Collection | null>(null);
+  let newParent = $state<number | null>(null);
+  let moving = $state<Collection | null>(null);
+  let moveTarget = $state<number | null>(null);
+
+  // Halaman ini menampilkan koleksi teratas; subkoleksi dibuka lewat menu kiri.
+  const topLevel = $derived(childrenOf(store.collections, null));
+  const allRows = $derived(flattenTree(store.collections));
+  const subsOf = (id: number) => descendantIds(store.collections, id).size - 1;
+
+  async function move() {
+    if (!moving) return;
+    try {
+      await api.moveCollection(moving.id, moveTarget);
+      moving = null;
+      await store.refreshMeta();
+    } catch (err) {
+      store.error(err);
+    }
+  }
 
   async function create(e: SubmitEvent) {
     e.preventDefault();
     try {
-      await api.createCollection(newName);
+      await api.createCollection(newName, newParent);
       newName = "";
+      newParent = null;
       creating = false;
       await store.refreshMeta();
     } catch (err) {
@@ -50,7 +71,7 @@
 <header class="flex items-end justify-between pt-4">
   <div>
     <h1 class="page-title">Koleksi</h1>
-    <p class="mt-1 text-sm text-muted">Kelompokkan video jadi playlist buatanmu sendiri.</p>
+    <p class="mt-1 text-sm text-muted">Kelompokkan video jadi playlist buatanmu sendiri. Koleksi bisa berisi subkoleksi, misalnya Musik → nama band.</p>
   </div>
   <button class="btn-primary" onclick={() => (creating = true)}><Plus class="size-4" /> Koleksi baru</button>
 </header>
@@ -61,6 +82,12 @@
       <p class="text-sm font-semibold">Nama koleksi</p>
       <!-- svelte-ignore a11y_autofocus -->
       <input class="input" bind:value={newName} placeholder="mis. Tontonan akhir pekan" maxlength="80" autofocus />
+      <select class="input h-10 text-[13px]" bind:value={newParent} aria-label="Letakkan di dalam">
+        <option value={null}>Koleksi utama (teratas)</option>
+        {#each allRows as row (row.collection.id)}
+          <option value={row.collection.id}>{"— ".repeat(row.depth)}Di dalam {row.collection.name}</option>
+        {/each}
+      </select>
       <div class="flex gap-2">
         <button class="btn-primary flex-1" type="submit" disabled={!newName.trim()}>Buat</button>
         <button class="btn-ghost" type="button" onclick={() => (creating = false)}>Batal</button>
@@ -68,7 +95,7 @@
     </form>
   {/if}
 
-  {#each store.collections as c (c.id)}
+  {#each topLevel as c (c.id)}
     {const cover = $derived(api.fileSrc(c.coverPath))}
     <div class="group relative">
       <button
@@ -88,7 +115,7 @@
         <div class="absolute inset-x-0 bottom-0 p-4 text-left">
           {#if editingId !== c.id}
             <p class="truncate font-display text-lg font-semibold text-white">{c.name}</p>
-            <p class="text-xs text-white/70">{c.videoCount} video</p>
+            <p class="text-xs text-white/70">{c.videoCount} video{subsOf(c.id) ? ` · ${subsOf(c.id)} subkoleksi` : ""}</p>
           {/if}
         </div>
       </button>
@@ -109,6 +136,14 @@
             }}
             aria-label="Ganti nama"><Pencil class="size-3.5" /></button
           >
+          <button
+            class="icon-btn size-8 bg-black/60 text-white hover:bg-black/80 hover:text-white"
+            onclick={() => {
+              moving = c;
+              moveTarget = c.parentId;
+            }}
+            aria-label="Pindahkan ke koleksi lain"><FolderInput class="size-3.5" /></button
+          >
           <button class="icon-btn size-8 bg-black/60 text-white hover:bg-accent hover:text-white" onclick={() => (deleting = c)} aria-label="Hapus koleksi">
             <Trash2 class="size-3.5" />
           </button>
@@ -128,10 +163,30 @@
 
 {#if deleting}
   <Modal title="Hapus koleksi?" onclose={() => (deleting = null)}>
-    <p class="text-sm text-muted">Koleksi <span class="font-medium text-fg">{deleting.name}</span> akan dihapus. Video di dalamnya tetap ada di galeri.</p>
+    <p class="text-sm text-muted">
+      Koleksi <span class="font-medium text-fg">{deleting.name}</span> akan dihapus. Video di dalamnya tetap ada di galeri{subsOf(deleting.id)
+        ? ", dan subkoleksinya naik satu tingkat (tidak ikut terhapus)"
+        : ""}.
+    </p>
     <div class="mt-6 flex justify-end gap-2">
       <button class="btn-ghost" onclick={() => (deleting = null)}>Batal</button>
       <button class="btn-primary" onclick={remove}>Hapus koleksi</button>
+    </div>
+  </Modal>
+{/if}
+
+{#if moving}
+  {const blocked = $derived(descendantIds(store.collections, moving.id))}
+  <Modal title="Pindahkan {moving.name}" onclose={() => (moving = null)}>
+    <select class="input h-10 text-[13px]" bind:value={moveTarget} aria-label="Tujuan">
+      <option value={null}>Koleksi utama (teratas)</option>
+      {#each allRows.filter((r) => !blocked.has(r.collection.id)) as row (row.collection.id)}
+        <option value={row.collection.id}>{"— ".repeat(row.depth)}Di dalam {row.collection.name}</option>
+      {/each}
+    </select>
+    <div class="mt-6 flex justify-end gap-2">
+      <button class="btn-ghost" onclick={() => (moving = null)}>Batal</button>
+      <button class="btn-primary" onclick={move}>Pindahkan</button>
     </div>
   </Modal>
 {/if}

@@ -9,6 +9,9 @@
   import CollectionsPage from "./lib/pages/CollectionsPage.svelte";
   import SettingsPage from "./lib/pages/SettingsPage.svelte";
   import Player from "./lib/pages/Player.svelte";
+  import InspectDialog from "./lib/components/InspectDialog.svelte";
+  import Modal from "./lib/components/Modal.svelte";
+  import ToolsSetup from "./lib/components/ToolsSetup.svelte";
 
   let ready = $state(false);
   let failed = $state<string | null>(null);
@@ -51,7 +54,8 @@
     <main class="relative min-w-0 flex-1 overflow-y-auto">
       <div data-tauri-drag-region class="sticky top-0 z-20 h-7 w-full"></div>
       {#key store.route}
-        <div class="animate-fade-up px-10 pb-16">
+        <!-- Ruang ekstra di bawah supaya pemutar mini tidak menutupi isi halaman. -->
+        <div class="animate-fade-up px-10 {store.player?.mode === 'mini' ? 'pb-56' : 'pb-16'}">
           {#if store.route === "gallery"}
             <GalleryPage />
           {:else if store.route === "downloads"}
@@ -69,6 +73,19 @@
     {#key store.player.video.id}
       <Player />
     {/key}
+  {/if}
+  {#if store.tools && !store.tools.ready && !store.toolsDialogHidden}
+    <Modal title="Selamat datang di TontonanKu" onclose={() => (store.toolsDialogHidden = true)} width="max-w-lg">
+      <ToolsSetup />
+      <div class="mt-4 flex justify-start">
+        <button class="btn-ghost h-9 text-muted" onclick={() => (store.toolsDialogHidden = true)}>
+          {store.tools.installing ? "Lanjut di latar belakang" : "Nanti saja"}
+        </button>
+      </div>
+    </Modal>
+  {/if}
+  {#if store.inspecting}
+    <InspectDialog video={store.inspecting} onclose={() => (store.inspecting = null)} />
   {/if}
   <Toasts />
 {:else}

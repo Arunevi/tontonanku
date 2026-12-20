@@ -1,21 +1,63 @@
 <script lang="ts">
-  import { CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Moon, RefreshCw, Sun } from "@lucide/svelte";
-  import { onMount } from "svelte";
+  import { CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, LoaderCircle, Moon, RefreshCw, Sun } from "@lucide/svelte";
+  import { onDestroy, onMount } from "svelte";
   import { api, isTauri } from "../api";
-  import { qualityLabels } from "../format";
+  import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
-  import type { Quality, ToolInfo } from "../types";
+  import type { Quality, ToolInfo, UpdateProgress } from "../types";
   import Segmented from "../components/Segmented.svelte";
+  import ToolsSetup from "../components/ToolsSetup.svelte";
 
   let tools = $state<ToolInfo | null>(null);
   let updating = $state(false);
   let updateMessage = $state<{ ok: boolean; text: string } | null>(null);
 
   const s = $derived(store.settings!);
-  const qualityOptions = (Object.keys(qualityLabels) as Quality[]).map((q) => ({ value: q, label: qualityLabels[q] }));
+  const qualityOptions = qualityChoices.map((q) => ({ value: q as Quality, label: qualityLabel(q) }));
+
+  // ---------- Pembaruan aplikasi ----------
+  let checking = $state(false);
+  let installing = $state(false);
+  let updateError = $state<string | null>(null);
+  let progress = $state<UpdateProgress | null>(null);
+  let unlisten: (() => void) | undefined;
+
+  async function checkUpdate() {
+    checking = true;
+    updateError = null;
+    try {
+      store.update = await api.checkAppUpdate();
+      localStorage.setItem("ttk.updateCheckedAt", String(Date.now()));
+    } catch (e) {
+      updateError = toAppError(e).message;
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function installUpdate() {
+    installing = true;
+    updateError = null;
+    progress = null;
+    try {
+      await api.installAppUpdate();
+      progress = { downloaded: 0, total: null, stage: "Memasang dan membuka ulang aplikasi…" };
+    } catch (e) {
+      updateError = toAppError(e).message;
+      installing = false;
+    }
+  }
 
   onMount(async () => {
     tools = await api.toolInfo().catch(() => null);
+    unlisten = await api.onUpdateProgress((p) => (progress = p));
+  });
+
+  onDestroy(() => unlisten?.());
+
+  // Muat ulang versi yt-dlp setelah alat selesai diunduh.
+  $effect(() => {
+    if (store.tools?.ready && !store.tools.installing) api.toolInfo().then((t) => (tools = t)).catch(() => {});
   });
 
   async function pickFolder() {
@@ -115,8 +157,11 @@
 
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Mesin pengunduh</h2>
+    {#if store.tools && !store.tools.ready}
+      <div class="px-6 py-5"><ToolsSetup /></div>
+    {/if}
     <div class="flex items-center gap-6 px-6 py-5">
-      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Tidak ditemukan — jalankan `npm run sidecars`.")}
+      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Belum terpasang. Unduh alat pengunduh di atas.")}
       <button class="btn-soft" onclick={updateYtdlp} disabled={updating || !tools?.ytdlpVersion}>
         {#if updating}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<RefreshCw class="size-4" /> Perbarui yt-dlp{/if}
       </button>
@@ -135,6 +180,66 @@
         </span>
       {/each}
     </div>
+    {#if store.tools?.ready}
+      <div class="flex items-center gap-6 px-6 py-5">
+        {@render row("Unduh ulang alat", "Pakai bila yt-dlp, ffmpeg, atau Deno rusak atau terhapus.")}
+        <button class="btn-soft shrink-0" onclick={() => store.installTools(true)} disabled={store.tools.installing || !isTauri}>
+          {#if store.tools.installing}<LoaderCircle class="size-4 animate-spin" /> Mengunduh…{:else}<RefreshCw class="size-4" /> Unduh ulang{/if}
+        </button>
+      </div>
+    {/if}
+  </section>
+
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Pembaruan aplikasi</h2>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row(
+        store.update?.available ? `Versi ${store.update.latest} tersedia` : `TontonanKu ${__APP_VERSION__}`,
+        store.update
+          ? store.update.available
+            ? `Versi kamu ${store.update.current}.${store.update.assetSize ? ` Ukuran unduhan ${formatBytes(store.update.assetSize)}.` : ""}`
+            : "Kamu sudah memakai versi terbaru."
+          : "Diperiksa dari halaman rilis GitHub, otomatis sekali sehari.",
+      )}
+      <div class="flex shrink-0 gap-2">
+        {#if store.update?.available && store.update.installable}
+          <button class="btn-primary" onclick={installUpdate} disabled={installing}>
+            {#if installing}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<CircleArrowUp class="size-4" /> Perbarui sekarang{/if}
+          </button>
+        {:else if store.update?.available}
+          <button class="btn-primary" onclick={() => api.openReleasePage().catch((e) => store.error(e))}>
+            <ExternalLink class="size-4" /> Buka halaman rilis
+          </button>
+        {/if}
+        <button class="btn-soft" onclick={checkUpdate} disabled={checking || installing || !isTauri}>
+          {#if checking}<LoaderCircle class="size-4 animate-spin" /> Memeriksa…{:else}<RefreshCw class="size-4" /> Periksa{/if}
+        </button>
+      </div>
+    </div>
+    {#if installing && progress}
+      <div class="px-6 py-4">
+        <div class="flex justify-between text-xs text-muted">
+          <span>{progress.stage}</span>
+          {#if progress.total}<span class="tabular-nums">{formatBytes(progress.downloaded)} / {formatBytes(progress.total)}</span>{/if}
+        </div>
+        <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-fg/8">
+          <div class="h-full rounded-full bg-accent transition-[width] duration-300" style="width: {progress.total ? Math.min(100, (progress.downloaded / progress.total) * 100) : 100}%"></div>
+        </div>
+        <p class="mt-2 text-xs text-muted">Aplikasi akan tertutup sebentar lalu terbuka lagi dengan versi baru. Unduhan yang sedang berjalan akan dihentikan.</p>
+      </div>
+    {/if}
+    {#if store.update?.available && store.update.notes}
+      <details class="px-6 py-4 text-[13px]">
+        <summary class="cursor-pointer text-muted">Catatan rilis</summary>
+        <p class="mt-2 whitespace-pre-wrap select-text text-muted">{store.update.notes}</p>
+      </details>
+    {/if}
+    {#if updateError}
+      <div class="flex items-start gap-2 px-6 py-4 text-[13px] text-accent">
+        <CircleAlert class="mt-0.5 size-4 shrink-0" />
+        <p>{updateError}</p>
+      </div>
+    {/if}
   </section>
 
   <p class="text-center text-xs text-muted/70">TontonanKu {__APP_VERSION__} · Hanya untuk pemakaian pribadi. Hormati hak cipta pembuat konten.</p>

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Clapperboard, Download, Heart, Library, Moon, Settings, Sun } from "@lucide/svelte";
+  import { ChevronRight, Clapperboard, Download, Heart, Library, Moon, Settings, Sun } from "@lucide/svelte";
+  import { flattenTree, pathOf } from "../collections";
   import { store, type Route } from "../store.svelte";
 
   const nav: { route: Route; label: string; icon: typeof Library }[] = [
@@ -20,6 +21,25 @@
     store.filter = { ...store.filter, favoritesOnly: true, collectionId: null };
     store.route = "gallery";
   }
+
+  // Koleksi bertingkat: induk bisa dibuka/ditutup; pilihan disimpan antar sesi.
+  let expanded = $state<Set<number>>(new Set(JSON.parse(localStorage.getItem("ttk.expanded") ?? "[]") as number[]));
+
+  function toggleExpand(id: number) {
+    const next = new Set(expanded);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    expanded = next;
+    localStorage.setItem("ttk.expanded", JSON.stringify([...next]));
+  }
+
+  // Induk dari koleksi yang sedang dibuka selalu terbuka, supaya posisinya terlihat.
+  const visibleExpanded = $derived.by(() => {
+    const set = new Set(expanded);
+    for (const c of pathOf(store.collections, store.filter.collectionId).slice(0, -1)) set.add(c.id);
+    return set;
+  });
+  const tree = $derived(flattenTree(store.collections, visibleExpanded));
 
   const isDark = $derived((store.settings?.theme ?? "dark") === "dark");
   const favActive = $derived(store.route === "gallery" && store.filter.favoritesOnly);
@@ -69,22 +89,37 @@
 
   {#if store.collections.length}
     <p class="mt-8 px-6 text-[11px] font-semibold uppercase tracking-wider text-muted/70">Koleksimu</p>
-    <div class="mt-2 flex flex-col gap-0.5 overflow-y-auto px-3">
-      {#each store.collections.slice(0, 6) as c (c.id)}
+    <div class="mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-2">
+      {#each tree as row (row.collection.id)}
+        {const c = $derived(row.collection)}
         {const active = $derived(store.route === "gallery" && store.filter.collectionId === c.id)}
-        <button
-          class="flex h-9 items-center justify-between rounded-lg px-3 text-[13px] transition-colors
-            {active ? 'bg-fg/5 text-fg' : 'text-muted hover:text-fg'}"
-          onclick={() => store.openCollection(c.id)}
+        {const open = $derived(visibleExpanded.has(c.id))}
+        <div
+          class="group flex h-9 items-center rounded-lg pr-2 text-[13px] transition-colors {active ? 'bg-fg/5 text-fg' : 'text-muted hover:text-fg'}"
+          style="padding-left: {4 + row.depth * 14}px"
         >
-          <span class="truncate">{c.name}</span>
-          <span class="text-[11px] text-muted/70">{c.videoCount}</span>
-        </button>
+          {#if row.hasChildren}
+            <button
+              class="grid size-6 shrink-0 place-items-center rounded-md hover:bg-fg/8"
+              onclick={() => toggleExpand(c.id)}
+              aria-label={open ? `Tutup ${c.name}` : `Buka ${c.name}`}
+              aria-expanded={open}
+            >
+              <ChevronRight class="size-3.5 transition-transform duration-200 {open ? 'rotate-90' : ''}" />
+            </button>
+          {:else}
+            <span class="size-6 shrink-0"></span>
+          {/if}
+          <button class="flex h-full min-w-0 flex-1 items-center justify-between gap-2 pl-1 text-left" onclick={() => store.openCollection(c.id)}>
+            <span class="truncate">{c.name}</span>
+            <span class="text-[11px] text-muted/70">{c.videoCount}</span>
+          </button>
+        </div>
       {/each}
     </div>
   {/if}
 
-  <div class="mt-auto p-4">
+  <div class="mt-auto shrink-0 p-4">
     <button
       class="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line text-xs font-medium text-muted transition-colors hover:text-fg"
       onclick={() => store.saveSettings({ theme: isDark ? "light" : "dark" })}

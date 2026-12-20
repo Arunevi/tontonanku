@@ -1,7 +1,8 @@
 // Backend tiruan untuk pengembangan UI di browser (tanpa Tauri).
 // Thumbnail dibuat sebagai SVG lokal, jadi tetap tanpa request internet.
 import type { Backend } from "./api";
-import type { Collection, DownloadJob, Settings, Video } from "./types";
+import { descendantIds } from "./collections";
+import type { Collection, DownloadJob, Settings, SubtitleJob, Video } from "./types";
 
 const palettes = [
   ["#1e1b4b", "#7c3aed", "#f472b6"],
@@ -70,13 +71,33 @@ let videos: Video[] = seed.map(([title, channel, duration, height, ago], i) => (
   lastPlayedAt: [0, 2, 4, 7].includes(i) ? now - (i + 1) * 3600000 : null,
   favorite: [1, 4, 7, 10].includes(i),
   collectionIds: i % 4 === 0 ? [1] : i % 3 === 0 ? [2] : [],
+  files: [
+    {
+      label: height ? `${height}p` : "audio",
+      width: height ? Math.round((height * 16) / 9) : null,
+      height: height || null,
+      filePath: `/mock/${i}.mp4`,
+      filesize: Math.round(duration * (height ? height * 900 : 16000)),
+      vcodec: height ? "avc1.640028" : null,
+      acodec: "mp4a.40.2",
+      fps: height ? 30 : null,
+      createdAt: now - ago * DAY,
+    },
+    ...(i === 0
+      ? [{ label: "480p", width: 854, height: 480, filePath: "/mock/0 480p.mp4", filesize: 98e6, vcodec: "avc1.4d401e", acodec: "mp4a.40.2", fps: 30, createdAt: now }]
+      : []),
+  ],
+  availableHeights: height ? [1080, 720, 480, 360].filter((h) => h <= Math.max(height, 1080)) : [],
 }));
 
 let collections: Omit<Collection, "videoCount" | "coverPath">[] = [
-  { id: 1, name: "Petualangan Alam", createdAt: now - 10 * DAY },
-  { id: 2, name: "Teman Kerja & Fokus", createdAt: now - 5 * DAY },
-  { id: 3, name: "Belajar Ngoding", createdAt: now - 2 * DAY },
+  { id: 1, name: "Petualangan Alam", createdAt: now - 10 * DAY, parentId: null },
+  { id: 2, name: "Musik", createdAt: now - 5 * DAY, parentId: null },
+  { id: 3, name: "Belajar Ngoding", createdAt: now - 2 * DAY, parentId: null },
+  { id: 4, name: "Senja Beats", createdAt: now - 4 * DAY, parentId: 2 },
+  { id: 5, name: "Lo-fi", createdAt: now - 3 * DAY, parentId: 4 },
 ];
+videos[3].collectionIds.push(5);
 videos[1].collectionIds.push(3);
 videos[6].collectionIds.push(3);
 
@@ -91,6 +112,20 @@ let settings: Settings = {
 const jobListeners = new Set<(j: DownloadJob) => void>();
 const removedListeners = new Set<(ids: string[]) => void>();
 const libListeners = new Set<() => void>();
+const subListeners = new Set<() => void>();
+
+let subtitleJobs: SubtitleJob[] = [
+  {
+    videoId: "mock5",
+    title: "Review Kamera Mirrorless Terbaik 2026",
+    langs: "id,en",
+    status: "failed",
+    attempts: 1,
+    lastError: "YouTube membatasi permintaan (HTTP 429).",
+    createdAt: Date.now() - 3600000,
+    nextAttemptAt: Date.now() + 25 * 60000,
+  },
+];
 
 function job(partial: Partial<DownloadJob>): DownloadJob {
   return {
@@ -141,7 +176,8 @@ const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 export function createMockBackend(): Backend {
   const withCollections = (): Collection[] =>
     collections.map((c) => {
-      const items = videos.filter((v) => v.collectionIds.includes(c.id));
+      const tree = descendantIds(collections as Collection[], c.id);
+      const items = videos.filter((v) => v.collectionIds.some((id) => tree.has(id)));
       return { ...c, videoCount: items.length, coverPath: items[0]?.thumbnailPath ?? null };
     });
 
@@ -161,12 +197,21 @@ export function createMockBackend(): Backend {
           "Episode 6 — Pulang",
         ];
         const entries = titles.map((title, i) => ({ id: `pl${i}`, title, url: `${url}#${i}`, duration: 600 + i * 137 }));
-        return { entries, playlistTitle: "Jelajah Nusantara: Seri Lengkap", currentId: url.includes("v=") ? "pl2" : null, existingIds: ["pl0"] };
+        return { entries, playlistTitle: "Jelajah Nusantara: Seri Lengkap", currentId: url.includes("v=") ? "pl2" : null, existingIds: ["pl0"], downloaded: { pl0: ["720p"] } as Record<string, string[]>, queued: {} };
       }
-      return { entries: [{ id: crypto.randomUUID(), title: "Video baru dari tautan", url, duration: 420 }], playlistTitle: null, currentId: null, existingIds: [] };
+      const id = url.includes("mock0") ? "mock0" : crypto.randomUUID();
+      return {
+        entries: [{ id, title: id === "mock0" ? videos[0].title : "Video baru dari tautan", url, duration: 420, heights: [1080, 720, 480, 360, 240, 144] }],
+        playlistTitle: null,
+        currentId: null,
+        existingIds: id === "mock0" ? [id] : [],
+        downloaded: (id === "mock0" ? { mock0: ["1080p", "480p"] } : {}) as Record<string, string[]>,
+        queued: {},
+      };
     },
-    async addDownloads(entries, quality) {
-      const added = entries.map((e) => job({ url: e.url, videoId: e.id, title: e.title, quality: quality ?? settings.defaultQuality }));
+    async addDownloads(entries, qualities) {
+      const qs = qualities.length ? qualities : [settings.defaultQuality];
+      const added = entries.flatMap((e) => qs.map((q) => job({ url: e.url, videoId: e.id, title: e.title, quality: q })));
       jobs.push(...added);
       added.forEach((j) => jobListeners.forEach((cb) => cb(j)));
       return { added, skipped: [] };
@@ -202,7 +247,10 @@ export function createMockBackend(): Backend {
       if (s) list = list.filter((v) => v.title.toLowerCase().includes(s) || v.channel.toLowerCase().includes(s));
       if (q.channel) list = list.filter((v) => v.channel === q.channel);
       if (q.favoritesOnly) list = list.filter((v) => v.favorite);
-      if (q.collectionId != null) list = list.filter((v) => v.collectionIds.includes(q.collectionId!));
+      if (q.collectionId != null) {
+        const tree = descendantIds(collections as Collection[], q.collectionId);
+        list = list.filter((v) => v.collectionIds.some((id) => tree.has(id)));
+      }
       const sorters = {
         newest: (a: Video, b: Video) => b.downloadedAt - a.downloadedAt,
         title: (a: Video, b: Video) => a.title.localeCompare(b.title, "id"),
@@ -225,21 +273,116 @@ export function createMockBackend(): Backend {
       const v = videos.find((x) => x.id === id);
       if (v) Object.assign(v, { lastPosition: position, lastPlayedAt: Date.now() });
     },
+    async deleteVideoFile(id, label) {
+      const v = videos.find((x) => x.id === id);
+      if (v) v.files = v.files.filter((f) => f.label !== label);
+      libListeners.forEach((cb) => cb());
+    },
+    async availableHeights(id) {
+      return videos.find((x) => x.id === id)?.availableHeights ?? [];
+    },
+    async inspectVideo(id) {
+      await delay(300);
+      const v = videos.find((x) => x.id === id);
+      if (!v) throw { kind: "not_found", message: "Video tidak ditemukan" };
+      const files = v.files.map((f, i) => ({
+        label: f.label,
+        kind: "media" as const,
+        path: `/Users/kamu/Movies/TontonanKu/${v.channel}/${v.title} [${v.id}]${i ? ` ${f.label}` : ""}.mp4`,
+        exists: true,
+        size: f.filesize,
+        modified: f.createdAt,
+        container: "QuickTime / MOV",
+        duration: v.duration,
+        bitrate: Math.round((f.filesize * 8) / v.duration),
+        video: f.height
+          ? { codec: "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10", profile: "High", width: f.width, height: f.height, fps: 29.97, bitrate: Math.round((f.filesize * 7.4) / v.duration), pixFmt: "yuv420p", sampleRate: null, channels: null, channelLayout: null, language: null }
+          : null,
+        audio: { codec: "AAC (Advanced Audio Coding)", profile: "LC", width: null, height: null, fps: null, bitrate: 128000, pixFmt: null, sampleRate: 44100, channels: 2, channelLayout: "stereo", language: "und" },
+        primary: i === 0,
+      }));
+      const extras = [
+        { label: "Thumbnail", kind: "thumbnail" as const, path: `/Users/kamu/Movies/TontonanKu/${v.channel}/${v.title} [${v.id}].jpg`, exists: true, size: 84_211, modified: v.downloadedAt, container: null, duration: null, bitrate: null, video: null, audio: null, primary: false },
+        ...v.subtitles.map((s) => ({ label: s.lang, kind: "subtitle" as const, path: `/Users/kamu/Movies/TontonanKu/${v.channel}/${v.title} [${v.id}].${s.lang}.vtt`, exists: true, size: 41_022, modified: v.downloadedAt, container: null, duration: null, bitrate: null, video: null, audio: null, primary: false })),
+      ];
+      return { videoId: id, files, extras, totalSize: [...files, ...extras].reduce((s, f) => s + f.size, 0), folder: `/Users/kamu/Movies/TontonanKu/${v.channel}`, probed: true };
+    },
+    revealFile: async () => {},
+    async subtitleOptions() {
+      return [
+        { lang: "en", name: "English", auto: false },
+        { lang: "en-orig", name: "English (Original)", auto: true },
+        { lang: "id", name: "Indonesian", auto: true },
+        { lang: "ja", name: "Japanese", auto: true },
+      ];
+    },
+    async downloadSubtitles(id, langs) {
+      await delay(900);
+      const v = videos.find((x) => x.id === id);
+      if (!v) throw { kind: "not_found", message: "Video tidak ditemukan" };
+      for (const l of langs.split(",")) if (!v.subtitles.some((s) => s.lang === l)) v.subtitles.push({ lang: l, path: "" });
+      return v.subtitles;
+    },
+    listSubtitleJobs: async () => subtitleJobs.map((j) => ({ ...j })),
+    async retrySubtitleJob(id, langs) {
+      subtitleJobs = subtitleJobs.filter((j) => !(j.videoId === id && j.langs === langs));
+      subListeners.forEach((cb) => cb());
+    },
+    async removeSubtitleJob(id, langs) {
+      subtitleJobs = subtitleJobs.filter((j) => !(j.videoId === id && j.langs === langs));
+      subListeners.forEach((cb) => cb());
+    },
+    toolsStatus: async () => ({
+      ready: true,
+      installing: false,
+      folder: "/Users/kamu/Library/Application Support/id.tontonanku.app/bin",
+      tools: [
+        { name: "yt-dlp", label: "yt-dlp (pengunduh video)", ready: true },
+        { name: "ffmpeg", label: "ffmpeg (penggabung video dan audio)", ready: true },
+        { name: "ffprobe", label: "ffprobe (pembaca detail berkas)", ready: true },
+        { name: "deno", label: "Deno (dibutuhkan YouTube)", ready: true },
+      ],
+    }),
+    async installTools() {
+      await delay(500);
+      return this.toolsStatus();
+    },
+    checkAppUpdate: async () => ({
+      current: "0.1.2",
+      latest: "0.2.0",
+      available: true,
+      notes: "- Pemutar mini dan putar di latar belakang\n- Pilih dan unduh beberapa resolusi\n- Antrean subtitle",
+      publishedAt: new Date().toISOString(),
+      assetName: "TontonanKu_0.2.0_aarch64.dmg",
+      assetSize: 41_500_000,
+      pageUrl: "https://github.com/Arunevi/tontonanku/releases/latest",
+      installable: true,
+    }),
+    async installAppUpdate() {
+      throw { kind: "other", message: "Pembaruan hanya bisa dipasang di aplikasi desktop." };
+    },
+    openReleasePage: async () => {},
     async deleteVideo(id) {
       videos = videos.filter((v) => v.id !== id);
       libListeners.forEach((cb) => cb());
     },
     listCollections: async () => withCollections(),
-    async createCollection(name) {
+    async createCollection(name, parentId) {
       const id = Math.max(0, ...collections.map((c) => c.id)) + 1;
-      collections.unshift({ id, name, createdAt: Date.now() });
+      collections.unshift({ id, name, createdAt: Date.now(), parentId: parentId ?? null });
       return id;
+    },
+    async moveCollection(id, parentId) {
+      const c = collections.find((x) => x.id === id);
+      if (c) c.parentId = parentId;
     },
     async renameCollection(id, name) {
       const c = collections.find((x) => x.id === id);
       if (c) c.name = name;
     },
     async deleteCollection(id) {
+      const gone = collections.find((c) => c.id === id);
+      collections.forEach((c) => c.parentId === id && (c.parentId = gone?.parentId ?? null));
       collections = collections.filter((c) => c.id !== id);
       videos.forEach((v) => (v.collectionIds = v.collectionIds.filter((x) => x !== id)));
     },
@@ -268,5 +411,8 @@ export function createMockBackend(): Backend {
     onJob: async (cb) => (jobListeners.add(cb), () => jobListeners.delete(cb)),
     onJobsRemoved: async (cb) => (removedListeners.add(cb), () => removedListeners.delete(cb)),
     onLibraryChanged: async (cb) => (libListeners.add(cb), () => libListeners.delete(cb)),
+    onSubtitlesChanged: async (cb) => (subListeners.add(cb), () => subListeners.delete(cb)),
+    onUpdateProgress: async () => () => {},
+    onToolsProgress: async () => () => {},
   };
 }

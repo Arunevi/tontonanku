@@ -1,10 +1,24 @@
-export type Quality = "best" | "1080p" | "720p" | "audio";
+/** "best", tinggi tertentu ("1080p", "480p", …) atau "audio". */
+export type Quality = "best" | "audio" | `${number}p`;
 export type SortBy = "newest" | "title" | "duration" | "recently_played";
 export type Theme = "dark" | "light";
 
 export interface Subtitle {
   lang: string;
   path: string;
+}
+
+/** Satu berkas media milik video (resolusi tertentu, atau audio saja). */
+export interface VideoFile {
+  label: string;
+  width: number | null;
+  height: number | null;
+  filePath: string;
+  filesize: number;
+  vcodec: string | null;
+  acodec: string | null;
+  fps: number | null;
+  createdAt: number;
 }
 
 export interface Video {
@@ -28,12 +42,18 @@ export interface Video {
   lastPlayedAt: number | null;
   favorite: boolean;
   collectionIds: number[];
+  /** Semua berkas yang sudah diunduh (resolusi berbeda / audio). */
+  files: VideoFile[];
+  /** Resolusi yang tersedia di sumber (kosong bila belum diketahui). */
+  availableHeights: number[];
 }
 
 export interface Collection {
   id: number;
   name: string;
   createdAt: number;
+  /** Koleksi induk; null untuk koleksi teratas. */
+  parentId: number | null;
   videoCount: number;
   coverPath: string | null;
 }
@@ -74,6 +94,8 @@ export interface Entry {
   title: string;
   url: string;
   duration: number | null;
+  /** Resolusi yang tersedia (hanya untuk video tunggal). */
+  heights?: number[];
 }
 
 export interface InspectResult {
@@ -81,6 +103,10 @@ export interface InspectResult {
   playlistTitle: string | null;
   currentId: string | null;
   existingIds: string[];
+  /** Per ID video: label kualitas yang sudah ada di galeri. */
+  downloaded: Record<string, string[]>;
+  /** Per ID video: label kualitas yang sedang diunduh/menunggu. */
+  queued: Record<string, string[]>;
 }
 
 export interface EnqueueResult {
@@ -107,4 +133,102 @@ export type ErrorKind = "invalid_url" | "ytdlp" | "disk_full" | "not_found" | "d
 export interface AppError {
   kind: ErrorKind;
   message: string;
+}
+
+export interface SubtitleJob {
+  videoId: string;
+  title: string;
+  langs: string;
+  status: "pending" | "running" | "failed";
+  attempts: number;
+  lastError: string | null;
+  createdAt: number;
+  nextAttemptAt: number;
+}
+
+export interface SubtitleOption {
+  lang: string;
+  name: string;
+  auto: boolean;
+}
+
+export interface StreamInfo {
+  codec: string | null;
+  profile: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  bitrate: number | null;
+  pixFmt: string | null;
+  sampleRate: number | null;
+  channels: number | null;
+  channelLayout: string | null;
+  language: string | null;
+}
+
+export interface FileInspection {
+  label: string;
+  kind: "media" | "thumbnail" | "subtitle" | "info";
+  path: string;
+  exists: boolean;
+  size: number;
+  modified: number | null;
+  container: string | null;
+  duration: number | null;
+  bitrate: number | null;
+  video: StreamInfo | null;
+  audio: StreamInfo | null;
+  primary: boolean;
+}
+
+export interface Inspection {
+  videoId: string;
+  files: FileInspection[];
+  extras: FileInspection[];
+  totalSize: number;
+  folder: string | null;
+  probed: boolean;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  notes: string | null;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+  pageUrl: string;
+  installable: boolean;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+  stage: string;
+}
+
+export interface ToolState {
+  name: string;
+  label: string;
+  ready: boolean;
+}
+
+export interface ToolsStatus {
+  ready: boolean;
+  installing: boolean;
+  tools: ToolState[];
+  folder: string | null;
+}
+
+export interface ToolsProgress {
+  tool: string;
+  label: string;
+  index: number;
+  count: number;
+  downloaded: number;
+  total: number | null;
+  stage: string;
+  done: boolean;
+  error: string | null;
 }
