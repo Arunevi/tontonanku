@@ -4,6 +4,14 @@ import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
 import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgress, ToolsStatus, UpdateInfo, UpdateProgress, Video } from "./types";
 
+/**
+ * - `watch`: halaman tonton (video + daftar video lain), menu kiri tetap terlihat.
+ * - `full`: layar penuh.
+ * - `mini`: kartu kecil di kanan bawah, tetap berputar.
+ * - `dock`: disimpan di menu kiri bagian bawah.
+ */
+export type PlayerMode = "watch" | "full" | "mini" | "dock";
+
 export type Route = "gallery" | "downloads" | "collections" | "settings";
 
 export interface Toast {
@@ -43,7 +51,9 @@ class AppStore {
    * Video yang sedang diputar, beserta antrean "berikutnya". `mode` "mini" berarti
    * pemutar diperkecil di pojok dan tetap berputar sementara pengguna membuka menu lain.
    */
-  player = $state<{ video: Video; queue: Video[]; mode: "full" | "mini" } | null>(null);
+  player = $state<{ video: Video; queue: Video[]; mode: PlayerMode } | null>(null);
+  /** Tinggi pemutar yang disimpan di menu kiri, supaya ruangnya di menu pas. */
+  dockHeight = $state(0);
   /** Video yang detail berkasnya sedang ditampilkan. */
   inspecting = $state<Video | null>(null);
   subtitleJobs = $state<SubtitleJob[]>([]);
@@ -244,19 +254,30 @@ class AppStore {
 
   play(video: Video, queue: Video[] = []) {
     if (this.player && this.player.video.id === video.id) {
-      this.player.mode = "full";
+      this.player.mode = "watch";
       return;
     }
-    this.player = { video, queue, mode: "full" };
+    this.player = { video, queue, mode: "watch" };
   }
 
-  /** Perkecil pemutar; video/musik tetap berputar di latar belakang. */
+  /** Perkecil pemutar ke kanan bawah; video/musik tetap berputar. */
   minimizePlayer() {
     if (this.player) this.player.mode = "mini";
   }
 
+  /** Simpan pemutar di menu kiri supaya tidak menutupi halaman. */
+  dockPlayer() {
+    if (this.player) this.player.mode = "dock";
+  }
+
+  /** Buka lagi halaman tonton. */
   expandPlayer() {
-    if (this.player) this.player.mode = "full";
+    if (this.player) this.player.mode = "watch";
+  }
+
+  /** Dipanggil saat pindah menu: halaman tonton diperkecil supaya halaman tujuan terlihat. */
+  leaveWatch() {
+    if (this.player && (this.player.mode === "watch" || this.player.mode === "full")) this.player.mode = "mini";
   }
 
   stopPlayer() {
@@ -265,6 +286,7 @@ class AppStore {
   }
 
   openCollection(id: number | null) {
+    this.leaveWatch();
     this.filter = { ...this.filter, collectionId: id, favoritesOnly: false, channel: null };
     this.route = "gallery";
   }

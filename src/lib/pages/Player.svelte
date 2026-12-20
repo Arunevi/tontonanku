@@ -12,6 +12,8 @@
     Minimize,
     Music,
     PanelBottomClose,
+    PanelBottomOpen,
+    PanelLeftClose,
     Pause,
     PictureInPicture2,
     Play,
@@ -28,7 +30,7 @@
   import { api } from "../api";
   import { formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
-  import type { Quality, Subtitle, SubtitleOption, VideoFile } from "../types";
+  import type { Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
 
   // Komponen ini di-mount ulang setiap video berganti (lihat {#key} di App.svelte),
   // tapi TIDAK di-unmount saat pengguna kembali ke galeri: pemutar hanya diperkecil
@@ -41,7 +43,15 @@
     return i >= 0 && i < queue.length - 1 ? queue[i + 1] : null;
   })();
 
-  const mini = $derived(store.player?.mode === "mini");
+  const mode = $derived(store.player?.mode ?? "watch");
+  /** Kartu kecil di kanan bawah. */
+  const mini = $derived(mode === "mini");
+  /** Disimpan di menu kiri. */
+  const docked = $derived(mode === "dock");
+  /** Tampilan kecil (mini atau di menu kiri): kontrol ringkas, keyboard untuk halaman lain. */
+  const compact = $derived(mini || docked);
+  /** Halaman tonton seperti YouTube. */
+  const watch = $derived(mode === "watch");
 
   let el = $state<HTMLVideoElement>();
   let paused = $state(true);
@@ -263,13 +273,13 @@
     if (!el) return;
     if (el.paused) el.play().catch(() => {});
     else el.pause();
-    if (!mini) showFlash({ icon: el.paused ? "pause" : "play" });
+    if (!compact) showFlash({ icon: el.paused ? "pause" : "play" });
   }
 
   function seekBy(delta: number) {
     if (!el) return;
     el.currentTime = Math.min(Math.max(0, el.currentTime + delta), duration);
-    if (!mini) showFlash({ icon: delta > 0 ? "fwd" : "back", text: `${Math.abs(delta)} dtk` });
+    if (!compact) showFlash({ icon: delta > 0 ? "fwd" : "back", text: `${Math.abs(delta)} dtk` });
   }
 
   function setVolume(v: number) {
@@ -282,14 +292,33 @@
     localStorage.setItem("ttk.volume", String(volume));
   }
 
-  async function toggleFullscreen() {
-    fullscreen = !fullscreen;
+  async function setWindowFullscreen(on: boolean) {
+    if (fullscreen === on) return;
+    fullscreen = on;
     try {
-      await api.setFullscreen(fullscreen);
+      await api.setFullscreen(on);
     } catch {
-      fullscreen = !fullscreen;
+      fullscreen = !on;
     }
   }
+
+  /** Halaman tonton ⇄ layar penuh. */
+  function toggleFullscreen() {
+    if (!store.player) return;
+    store.player.mode = mode === "full" ? "watch" : "full";
+  }
+
+  // Layar penuh jendela mengikuti mode: masuk saat mode "full", keluar saat meninggalkannya.
+  let prevMode = untrack(() => mode);
+  $effect(() => {
+    const m = mode;
+    untrack(() => {
+      if (m === prevMode) return;
+      if (m === "full") setWindowFullscreen(true);
+      else if (prevMode === "full") setWindowFullscreen(false);
+      prevMode = m;
+    });
+  });
 
   // ---------- Picture in Picture ----------
 
@@ -336,8 +365,7 @@
     inPip = active;
     if (active) {
       // Video pindah ke jendela PiP: pemutar di aplikasi diperkecil supaya menu lain bisa dibuka.
-      if (fullscreen) toggleFullscreen();
-      store.minimizePlayer();
+      if (!compact) store.minimizePlayer();
     } else if (el && !el.paused) {
       // Tombol "kembali ke aplikasi" di jendela PiP: tampilkan lagi pemutar penuh.
       store.expandPlayer();
@@ -347,19 +375,29 @@
 
   // ---------- Navigasi ----------
 
-  /** Kembali ke galeri. Bila sedang berputar, pemutar diperkecil dan tetap jalan. */
+  /**
+   * Dari layar penuh kembali ke halaman tonton. Dari halaman tonton kembali ke galeri:
+   * bila sedang berputar, pemutar diperkecil dan tetap jalan.
+   */
   function back() {
     savePosition();
     menu = null;
-    if (fullscreen) toggleFullscreen();
+    if (mode === "full") {
+      store.expandPlayer();
+      return;
+    }
     if (el && !el.paused) store.minimizePlayer();
     else close();
   }
 
   function minimize() {
     menu = null;
-    if (fullscreen) toggleFullscreen();
     store.minimizePlayer();
+  }
+
+  function dock() {
+    menu = null;
+    store.dockPlayer();
   }
 
   function close() {
@@ -372,7 +410,7 @@
     if (!nextVideo) return;
     clearInterval(countdownTimer);
     savePosition();
-    store.player = { video: nextVideo, queue, mode: store.player?.mode ?? "full" };
+    store.player = { video: nextVideo, queue, mode: store.player?.mode ?? "watch" };
   }
 
   function onEnded() {
@@ -411,9 +449,10 @@
   let hoverRatio = $state<number | null>(null);
 
   function onkeydown(e: KeyboardEvent) {
-    // Di mode mini, tombol keyboard dipakai halaman lain (mis. kotak pencarian).
-    if (mini || store.inspecting) return;
-    if ((e.target as HTMLElement)?.tagName === "INPUT" && (e.target as HTMLInputElement).type === "text") return;
+    // Di mode kecil, tombol keyboard dipakai halaman lain (mis. kotak pencarian).
+    if (compact || store.inspecting) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "TEXTAREA" || t.isContentEditable || (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range"))) return;
     poke();
     switch (e.key) {
       case " ":
@@ -466,7 +505,6 @@
         break;
       case "Escape":
         if (menu) menu = null;
-        else if (fullscreen) toggleFullscreen();
         else back();
         break;
     }
@@ -551,10 +589,73 @@
     };
   });
 
-  // Mode mini: tutup menu; kembali ke mode penuh: tampilkan kontrol lagi.
+  // Mode kecil: tutup menu; kembali ke halaman tonton/layar penuh: tampilkan kontrol lagi.
   $effect(() => {
-    if (mini) untrack(() => (menu = null));
+    if (compact) untrack(() => (menu = null));
     else untrack(poke);
+  });
+
+  // ---------- Disimpan di menu kiri ----------
+
+  let wrapperHeight = $state(0);
+  let dockRect = $state<{ left: number; top: number; width: number } | null>(null);
+
+  $effect(() => {
+    if (docked && wrapperHeight) store.dockHeight = wrapperHeight;
+  });
+
+  // Pemutar diletakkan tepat di atas ruang kosong yang disiapkan menu kiri.
+  $effect(() => {
+    if (!docked) {
+      dockRect = null;
+      return;
+    }
+    let observer: ResizeObserver | undefined;
+    let slot: HTMLElement | null = null;
+    const measure = () => {
+      if (!slot) return;
+      const r = slot.getBoundingClientRect();
+      dockRect = { left: r.left, top: r.top, width: r.width };
+    };
+    tick().then(() => {
+      slot = document.getElementById("player-dock");
+      if (!slot) return;
+      measure();
+      observer = new ResizeObserver(measure);
+      observer.observe(slot);
+      // Isi menu di bawah ruang ini (tombol pembaruan) bisa berubah dan menggeser posisinya.
+      if (slot.parentElement) observer.observe(slot.parentElement);
+      observer.observe(document.body);
+    });
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  });
+
+  // ---------- Halaman tonton: daftar video lain ----------
+
+  let library = $state<Video[]>([]);
+  /** Antrean dari galeri; bila hanya berisi video ini, pakai semua video terbaru. */
+  const watchList = $derived(queue.length > 1 ? queue : library);
+  const others = $derived(watchList.filter((v) => v.id !== video.id));
+  let showDescription = $state(false);
+  /** Tanggal unggah dari yt-dlp (YYYYMMDD) dalam bahasa Indonesia. */
+  const uploaded = $derived.by(() => {
+    const d = video.uploadDate;
+    if (!d || !/^\d{8}$/.test(d)) return null;
+    const date = new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8)));
+    return date.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
+  });
+
+  // Pindah menu dari menu kiri (atau tombol lain) saat halaman tonton terbuka: perkecil pemutar.
+  let seenRoute = untrack(() => store.route);
+  $effect(() => {
+    const r = store.route;
+    if (r === seenRoute) return;
+    seenRoute = r;
+    untrack(() => store.leaveWatch());
   });
 
   onMount(() => {
@@ -562,6 +663,12 @@
     poke();
     api.isFullscreen().then((f) => (fullscreen = f)).catch(() => {});
     setupMediaSession();
+    if (queue.length <= 1) {
+      api
+        .listVideos({ sort: "newest" })
+        .then((v) => (library = v))
+        .catch(() => {});
+    }
     if (!heights.length) {
       api
         .availableHeights(video.id)
@@ -593,22 +700,56 @@
 <svelte:window {onkeydown} />
 
 <div
-  class={mini
-    ? "fixed bottom-5 right-5 z-40 w-[380px] overflow-hidden rounded-2xl bg-black text-white shadow-2xl ring-1 ring-white/10"
-    : `fixed inset-0 z-50 bg-black text-white ${controlsVisible ? "" : "cursor-none"}`}
+  class={watch
+    ? "fixed inset-y-0 left-60 right-0 z-30 overflow-y-auto bg-bg text-fg"
+    : mini
+      ? "fixed bottom-5 right-5 z-40 w-[380px] overflow-hidden rounded-2xl bg-black text-white shadow-2xl ring-1 ring-white/10"
+      : docked
+        ? "fixed z-40 overflow-hidden rounded-xl bg-black text-white shadow-xl ring-1 ring-white/10"
+        : "fixed inset-0 z-50 bg-black text-white"}
+  style={docked ? (dockRect ? `left:${dockRect.left}px;top:${dockRect.top}px;width:${dockRect.width}px` : "visibility:hidden") : undefined}
+  bind:clientHeight={wrapperHeight}
   transition:fade={{ duration: 220 }}
-  onmousemove={() => !mini && poke()}
   role="application"
   aria-label="Pemutar video"
 >
-  <div class={mini ? (audioOnly ? "relative h-0" : "group/mini relative aspect-video") : "absolute inset-0"}>
+  {#if watch}
+    <div data-tauri-drag-region class="sticky top-0 z-10 h-7 w-full bg-bg/80 backdrop-blur"></div>
+  {/if}
+  <div class={watch ? "mx-auto grid max-w-[1700px] grid-cols-1 gap-8 px-8 pb-12 xl:grid-cols-[minmax(0,1fr)_380px]" : "contents"}>
+    <div class={watch ? "min-w-0" : "contents"}>
+      {#if watch}
+        <div class="mb-4 flex items-center gap-2">
+          <button class="btn-soft h-9" onclick={back} title={paused ? "Kembali" : "Kembali (tetap diputar di pojok)"}>
+            <ArrowLeft class="size-4" /> Kembali
+          </button>
+          <div class="ml-auto flex gap-2">
+            <button class="btn-soft h-9" onclick={minimize} title="Perkecil ke pojok kanan bawah, tetap diputar">
+              <PanelBottomClose class="size-4" /> Perkecil
+            </button>
+            <button class="btn-soft h-9" onclick={dock} title="Simpan di menu kiri, tetap diputar">
+              <PanelLeftClose class="size-4" /> Simpan di menu
+            </button>
+          </div>
+        </div>
+      {/if}
+      <div
+        class={watch
+          ? `relative aspect-video w-full overflow-hidden rounded-2xl bg-black text-white ${controlsVisible ? "" : "cursor-none"}`
+          : compact
+            ? "relative"
+            : `absolute inset-0 ${controlsVisible ? "" : "cursor-none"}`}
+        onmousemove={() => !compact && poke()}
+        role="presentation"
+      >
+  <div class={compact ? (audioOnly ? "relative h-0" : "group/mini relative aspect-video") : "absolute inset-0"}>
     {#if src}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video
         bind:this={el}
         {src}
         poster={audioOnly ? undefined : poster}
-        class="absolute inset-0 size-full object-contain {mini && audioOnly ? 'hidden' : ''}"
+        class="absolute inset-0 size-full object-contain {compact && audioOnly ? 'hidden' : ''}"
         playsinline
         bind:paused
         bind:currentTime={current}
@@ -622,43 +763,51 @@
         }}
         onended={onEnded}
         onerror={onMediaError}
-        onclick={() => (mini ? store.expandPlayer() : toggle())}
-        ondblclick={() => !mini && toggleFullscreen()}
+        onclick={() => (compact ? store.expandPlayer() : toggle())}
+        ondblclick={() => !compact && toggleFullscreen()}
       >
         {#each tracks as t (t.path)}
           <track kind="subtitles" srclang={t.lang} label={subtitleLabel(t.lang)} src={t.src} onload={applySubtitles} />
         {/each}
       </video>
-    {:else if !mini}
+    {:else if !compact}
       <div class="absolute inset-0">
         {#if poster}<img src={poster} alt="" class="size-full object-cover opacity-40 blur-sm" />{/if}
       </div>
     {/if}
 
-    {#if mini && !audioOnly}
+    {#if compact && !audioOnly}
       {#if inPip}
         <div class="pointer-events-none absolute inset-0 grid place-items-center bg-black/80 text-center text-xs text-white/70">
           <div class="flex flex-col items-center gap-2"><PictureInPicture2 class="size-6" /> Diputar di Picture in Picture</div>
         </div>
       {/if}
       <!-- Kontrol mini di atas video -->
-      <div class="absolute inset-0 flex items-center justify-center gap-2 bg-black/40 opacity-0 transition-opacity group-hover/mini:opacity-100">
-        <button class="icon-btn size-10 bg-white/15 text-white hover:bg-white/25 hover:text-white" onclick={() => seekBy(-10)} aria-label="Mundur 10 detik">
+      <div class="absolute inset-0 flex items-center justify-center {docked ? 'gap-1' : 'gap-2'} bg-black/40 opacity-0 transition-opacity group-hover/mini:opacity-100">
+        <button class="icon-btn {docked ? 'size-8' : 'size-10'} bg-white/15 text-white hover:bg-white/25 hover:text-white" onclick={() => seekBy(-10)} aria-label="Mundur 10 detik">
           <RotateCcw class="size-4" />
         </button>
-        <button class="icon-btn size-12 bg-white/90 text-black hover:bg-white hover:text-black" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
+        <button class="icon-btn {docked ? 'size-10' : 'size-12'} bg-white/90 text-black hover:bg-white hover:text-black" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
           {#if paused}<Play class="ml-0.5 size-5 fill-current" />{:else}<Pause class="size-5 fill-current" />{/if}
         </button>
-        <button class="icon-btn size-10 bg-white/15 text-white hover:bg-white/25 hover:text-white" onclick={() => seekBy(10)} aria-label="Maju 10 detik">
+        <button class="icon-btn {docked ? 'size-8' : 'size-10'} bg-white/15 text-white hover:bg-white/25 hover:text-white" onclick={() => seekBy(10)} aria-label="Maju 10 detik">
           <RotateCw class="size-4" />
         </button>
         <button
           class="icon-btn absolute left-2 top-2 size-8 bg-black/50 text-white hover:bg-black/70 hover:text-white"
           onclick={() => store.expandPlayer()}
-          aria-label="Perbesar pemutar"
-          title="Perbesar"
+          aria-label="Buka halaman tonton"
+          title="Buka halaman tonton"
         >
           <Maximize2 class="size-4" />
+        </button>
+        <button
+          class="icon-btn absolute left-11 top-2 size-8 bg-black/50 text-white hover:bg-black/70 hover:text-white"
+          onclick={() => (docked ? minimize() : dock())}
+          aria-label={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
+          title={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
+        >
+          {#if docked}<PanelBottomOpen class="size-4" />{:else}<PanelLeftClose class="size-4" />{/if}
         </button>
         <button class="icon-btn absolute right-2 top-2 size-8 bg-black/50 text-white hover:bg-black/70 hover:text-white" onclick={close} aria-label="Tutup pemutar" title="Tutup">
           <X class="size-4" />
@@ -667,47 +816,12 @@
     {/if}
   </div>
 
-  {#if mini}
-    <!-- Bilah info pemutar mini -->
-    <div class="relative flex items-center gap-3 px-3 py-2.5">
-      {#if audioOnly}
-        <button class="relative grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg bg-white/10" onclick={() => store.expandPlayer()} aria-label="Perbesar pemutar">
-          {#if poster}<img src={poster} alt="" class="size-full object-cover" />{:else}<Music class="size-5 text-white/60" />{/if}
-        </button>
-      {/if}
-      <button class="min-w-0 flex-1 text-left" onclick={() => store.expandPlayer()} title="Buka pemutar">
-        <p class="truncate text-[13px] font-semibold">{video.title}</p>
-        <p class="truncate text-[11px] text-white/60">{video.channel} · {formatDuration(current)} / {formatDuration(duration)}</p>
-      </button>
-      <button class="icon-btn size-9 text-white hover:bg-white/10 hover:text-white" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
-        {#if paused}<Play class="size-4 fill-current" />{:else}<Pause class="size-4 fill-current" />{/if}
-      </button>
-      {#if nextVideo}
-        <button class="icon-btn size-9 text-white/80 hover:bg-white/10 hover:text-white" onclick={playNext} aria-label="Video berikutnya">
-          <SkipForward class="size-4" />
-        </button>
-      {/if}
-      {#if audioOnly}
-        <button class="icon-btn size-9 text-white/80 hover:bg-white/10 hover:text-white" onclick={close} aria-label="Tutup pemutar">
-          <X class="size-4" />
-        </button>
-      {/if}
-      <div class="absolute inset-x-0 bottom-0 h-0.5 bg-white/15">
-        <div class="h-full bg-accent" style="width: {progress}%"></div>
-      </div>
-    </div>
-    {#if countdown != null && nextVideo}
-      <div class="flex items-center gap-2 border-t border-white/10 px-3 py-2 text-xs text-white/70">
-        <span class="min-w-0 flex-1 truncate">Berikutnya dalam {countdown} dtk: {nextVideo.title}</span>
-        <button class="font-semibold text-accent hover:underline" onclick={cancelCountdown}>Batal</button>
-      </div>
-    {/if}
-  {:else}
+        {#if !compact}
     {#if audioOnly}
       <div class="pointer-events-none absolute inset-0 grid place-items-center">
-        <div class="flex flex-col items-center">
+        <div class="flex size-full flex-col items-center justify-center">
           {#if poster}
-            <img src={poster} alt="" class="w-[420px] rounded-3xl shadow-2xl ring-1 ring-white/10" />
+            <img src={poster} alt="" class="{watch ? 'max-h-[70%] max-w-[60%] rounded-2xl' : 'w-[420px] rounded-3xl'} shadow-2xl ring-1 ring-white/10" />
           {:else}
             <div class="grid size-48 place-items-center rounded-3xl bg-white/5"><Music class="size-16 text-white/50" /></div>
           {/if}
@@ -748,6 +862,7 @@
       </div>
     {/if}
 
+    {#if !watch}
     <!-- Bilah atas -->
     <div
       class="absolute inset-x-0 top-0 flex items-start gap-4 bg-gradient-to-b from-black/80 to-transparent px-8 pb-16 pt-10 transition-opacity duration-300 {controlsVisible
@@ -759,7 +874,7 @@
         class="icon-btn size-10 bg-white/10 text-white hover:bg-white/20 hover:text-white"
         onclick={back}
         aria-label="Kembali"
-        title={paused ? "Kembali ke galeri" : "Kembali ke galeri (tetap diputar)"}
+        title="Keluar dari layar penuh"
       >
         <ArrowLeft class="size-5" />
       </button>
@@ -783,9 +898,10 @@
         <Heart class="size-5 {video.favorite ? 'fill-current' : ''}" />
       </button>
     </div>
+    {/if}
 
     {#if resumeNotice != null}
-      <div class="absolute left-8 top-32 flex items-center gap-3 rounded-2xl bg-black/70 px-4 py-3 text-sm backdrop-blur" transition:fly={{ x: -12, duration: 250 }}>
+      <div class="absolute {watch ? 'left-4 top-4' : 'left-8 top-32'} flex items-center gap-3 rounded-2xl bg-black/70 px-4 py-3 text-sm backdrop-blur" transition:fly={{ x: -12, duration: 250 }}>
         Melanjutkan dari {formatDuration(resumeNotice)}
         <button
           class="font-semibold text-accent hover:underline"
@@ -799,7 +915,7 @@
 
     {#if countdown != null && nextVideo}
       {const nextThumb = $derived(api.fileSrc(nextVideo.thumbnailPath))}
-      <div class="absolute bottom-32 right-8 w-80 overflow-hidden rounded-2xl bg-black/80 ring-1 ring-white/10 backdrop-blur" transition:fly={{ y: 12, duration: 250 }}>
+      <div class="absolute {watch ? 'bottom-24 right-4 w-64' : 'bottom-32 right-8 w-80'} overflow-hidden rounded-2xl bg-black/80 ring-1 ring-white/10 backdrop-blur" transition:fly={{ y: 12, duration: 250 }}>
         {#if nextThumb}<img src={nextThumb} alt="" class="aspect-video w-full object-cover" />{/if}
         <div class="p-4">
           <p class="text-xs text-white/60">Berikutnya dalam {countdown} detik</p>
@@ -814,7 +930,7 @@
 
     <!-- Kontrol bawah -->
     <div
-      class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-8 pb-6 pt-20 transition-opacity duration-300 {controlsVisible
+      class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent {watch ? 'px-4 pb-3 pt-14' : 'px-8 pb-6 pt-20'} transition-opacity duration-300 {controlsVisible
         ? 'opacity-100'
         : 'pointer-events-none opacity-0'}"
     >
@@ -997,17 +1113,137 @@
               <PictureInPicture2 class="size-5" />
             </button>
           {/if}
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Putar di latar belakang" title="Perkecil, tetap diputar">
+          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Perkecil ke pojok kanan bawah" title="Perkecil ke pojok kanan bawah, tetap diputar">
             <PanelBottomClose class="size-5" />
           </button>
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={toggleFullscreen} aria-label="Layar penuh" title="Layar penuh (F)">
-            {#if fullscreen}<Minimize class="size-5" />{:else}<Maximize class="size-5" />{/if}
+          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={dock} aria-label="Simpan di menu kiri" title="Simpan di menu kiri, tetap diputar">
+            <PanelLeftClose class="size-5" />
+          </button>
+          <button
+            class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white"
+            onclick={toggleFullscreen}
+            aria-label={mode === "full" ? "Keluar dari layar penuh" : "Layar penuh"}
+            title={mode === "full" ? "Keluar dari layar penuh (F)" : "Layar penuh (F)"}
+          >
+            {#if mode === "full"}<Minimize class="size-5" />{:else}<Maximize class="size-5" />{/if}
           </button>
         </div>
       </div>
-      <p class="mt-2 text-center text-[11px] text-white/40">
-        Spasi putar/jeda · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc kembali (tetap diputar)
+      {#if !watch}
+        <p class="mt-2 text-center text-[11px] text-white/40">
+        Spasi putar/jeda · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc keluar dari layar penuh
       </p>
+      {/if}
     </div>
+        {/if}
+      </div>
+
+  {#if compact}
+    <!-- Bilah info pemutar mini -->
+    <div class="relative flex items-center {docked ? 'gap-1.5 px-2.5 py-2' : 'gap-3 px-3 py-2.5'}">
+      {#if audioOnly && !docked}
+        <button class="relative grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg bg-white/10" onclick={() => store.expandPlayer()} aria-label="Perbesar pemutar">
+          {#if poster}<img src={poster} alt="" class="size-full object-cover" />{:else}<Music class="size-5 text-white/60" />{/if}
+        </button>
+      {/if}
+      <button class="min-w-0 flex-1 text-left" onclick={() => store.expandPlayer()} title="Buka pemutar">
+        <p class="truncate {docked ? 'text-xs' : 'text-[13px]'} font-semibold">{video.title}</p>
+        <p class="truncate text-[11px] text-white/60">
+          {docked ? `${formatDuration(current)} / ${formatDuration(duration)}` : `${video.channel} · ${formatDuration(current)} / ${formatDuration(duration)}`}
+        </p>
+      </button>
+      <button class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white hover:bg-white/10 hover:text-white" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
+        {#if paused}<Play class="size-4 fill-current" />{:else}<Pause class="size-4 fill-current" />{/if}
+      </button>
+      {#if nextVideo && !docked}
+        <button class="icon-btn size-9 text-white/80 hover:bg-white/10 hover:text-white" onclick={playNext} aria-label="Video berikutnya">
+          <SkipForward class="size-4" />
+        </button>
+      {/if}
+      {#if audioOnly}
+        <button
+          class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white/80 hover:bg-white/10 hover:text-white"
+          onclick={() => (docked ? minimize() : dock())}
+          aria-label={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
+          title={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
+        >
+          {#if docked}<PanelBottomOpen class="size-4" />{:else}<PanelLeftClose class="size-4" />{/if}
+        </button>
+        <button class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={close} aria-label="Tutup pemutar">
+          <X class="size-4" />
+        </button>
+      {/if}
+      <div class="absolute inset-x-0 bottom-0 h-0.5 bg-white/15">
+        <div class="h-full bg-accent" style="width: {progress}%"></div>
+      </div>
+    </div>
+    {#if countdown != null && nextVideo}
+      <div class="flex items-center gap-2 border-t border-white/10 px-3 py-2 text-xs text-white/70">
+        <span class="min-w-0 flex-1 truncate">Berikutnya dalam {countdown} dtk: {nextVideo.title}</span>
+        <button class="font-semibold text-accent hover:underline" onclick={cancelCountdown}>Batal</button>
+      </div>
+    {/if}
   {/if}
+
+      {#if watch}
+        <div class="mt-5">
+          <h1 class="font-display text-2xl font-semibold leading-snug">{video.title}</h1>
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            <p class="text-sm text-muted">{video.channel}{uploaded ? ` · ${uploaded}` : ""}</p>
+            <div class="ml-auto flex gap-2">
+              <button class="btn-soft h-9 {video.favorite ? 'text-accent' : ''}" onclick={() => store.toggleFavorite(video)}>
+                <Heart class="size-4 {video.favorite ? 'fill-current' : ''}" />
+                {video.favorite ? "Favorit" : "Tambah favorit"}
+              </button>
+              <button class="btn-soft h-9" onclick={() => (store.inspecting = video)} title="Detail berkas (I)">
+                <Info class="size-4" /> Detail berkas
+              </button>
+            </div>
+          </div>
+          {#if video.description}
+            <div class="card mt-4 p-4">
+              <p class="whitespace-pre-wrap select-text text-sm text-muted {showDescription ? '' : 'line-clamp-3'}">{video.description}</p>
+              <button class="mt-2 text-xs font-semibold text-fg hover:underline" onclick={() => (showDescription = !showDescription)}>
+                {showDescription ? "Tampilkan lebih sedikit" : "Selengkapnya"}
+              </button>
+            </div>
+          {/if}
+          <p class="mt-4 text-[11px] text-muted/70">
+            Spasi putar/jeda · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc kembali
+          </p>
+        </div>
+      {/if}
+    </div>
+
+    {#if watch}
+      <aside class="min-w-0">
+        <p class="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">{queue.length > 1 ? "Berikutnya di daftar" : "Video lain"}</p>
+        {#if others.length === 0}
+          <p class="text-sm text-muted">Belum ada video lain.</p>
+        {/if}
+        <div class="flex flex-col gap-2">
+          {#each others as v (v.id)}
+            {const thumb = $derived(api.fileSrc(v.thumbnailPath))}
+            <button class="flex gap-3 rounded-xl p-1.5 text-left transition-colors hover:bg-fg/5" onclick={() => store.play(v, watchList)}>
+              <div class="relative aspect-video w-40 shrink-0 overflow-hidden rounded-lg bg-fg/5">
+                {#if thumb}
+                  <img src={thumb} alt="" class="size-full object-cover" loading="lazy" />
+                {:else}
+                  <div class="grid size-full place-items-center"><Music class="size-5 text-muted" /></div>
+                {/if}
+                <span class="absolute bottom-1 right-1 rounded bg-black/75 px-1 text-[10px] font-semibold tabular-nums text-white">{formatDuration(v.duration)}</span>
+                {#if v.id === nextVideo?.id}
+                  <span class="absolute left-1 top-1 rounded bg-accent px-1 text-[10px] font-semibold text-white">Berikutnya</span>
+                {/if}
+              </div>
+              <div class="min-w-0 flex-1 py-0.5">
+                <p class="line-clamp-2 text-[13px] font-semibold leading-snug text-fg">{v.title}</p>
+                <p class="mt-1 truncate text-xs text-muted">{v.channel}</p>
+              </div>
+            </button>
+          {/each}
+        </div>
+      </aside>
+    {/if}
+  </div>
 </div>
