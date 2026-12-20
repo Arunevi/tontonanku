@@ -31,5 +31,8 @@ log = "0.4"
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# Jangan "abort": WebKit bisa melempar exception Objective-C saat permintaan video
+# dibatalkan (pindah video, PiP, seek). wry menangkapnya, tetapi dengan panic=abort
+# exception yang melintasi frame Rust langsung menghentikan aplikasi (force close).
+panic = "unwind"
 strip = "debuginfo"  # nama fungsi tetap ada agar crash log macOS terbaca

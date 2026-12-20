@@ -50,12 +50,108 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+"#, r#"
+-- Satu video bisa punya beberapa berkas (resolusi berbeda, atau audio saja).
+ALTER TABLE videos ADD COLUMN available_heights TEXT;
+CREATE TABLE IF NOT EXISTS video_files (
+    video_id    TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    label       TEXT NOT NULL,
+    width       INTEGER,
+    height      INTEGER,
+    file_path   TEXT NOT NULL,
+    filesize    INTEGER NOT NULL DEFAULT 0,
+    vcodec      TEXT,
+    acodec      TEXT,
+    fps         REAL,
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY (video_id, label)
+);
+INSERT OR IGNORE INTO video_files (video_id, label, width, height, file_path, filesize, created_at)
+    SELECT id,
+           CASE WHEN audio_only = 1 THEN 'audio' WHEN height IS NOT NULL THEN height || 'p' ELSE 'best' END,
+           width, height, file_path, filesize, downloaded_at
+    FROM videos;
+
+-- Riwayat antrean unduhan, supaya tetap ada setelah aplikasi ditutup.
+CREATE TABLE IF NOT EXISTS download_jobs (
+    id          TEXT PRIMARY KEY,
+    data        TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+
+-- Subtitle yang gagal diunduh, dicoba lagi nanti.
+CREATE TABLE IF NOT EXISTS subtitle_jobs (
+    video_id         TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    langs            TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    last_error       TEXT,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL,
+    next_attempt_at  INTEGER NOT NULL,
+    PRIMARY KEY (video_id, langs)
+);
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subtitle {
     pub lang: String,
     pub path: String,
+}
+
+/// Satu berkas media milik video (resolusi tertentu, atau audio saja).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFile {
+    /// "1080p", "720p", "audio", atau "best" untuk data lama tanpa tinggi.
+    pub label: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub file_path: String,
+    pub filesize: i64,
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub fps: Option<f64>,
+    pub created_at: i64,
+}
+
+impl VideoFile {
+    pub fn label_for(height: Option<i64>, audio_only: bool) -> String {
+        match (audio_only, height) {
+            (true, _) => "audio".into(),
+            (false, Some(h)) => format!("{h}p"),
+            (false, None) => "best".into(),
+        }
+    }
+
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(VideoFile {
+            label: row.get("label")?,
+            width: row.get("width")?,
+            height: row.get("height")?,
+            file_path: row.get("file_path")?,
+            filesize: row.get("filesize")?,
+            vcodec: row.get("vcodec")?,
+            acodec: row.get("acodec")?,
+            fps: row.get("fps")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+/// Subtitle yang menunggu untuk diunduh ulang.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleJob {
+    pub video_id: String,
+    pub title: String,
+    pub langs: String,
+    /// "pending" | "running" | "failed"
+    pub status: String,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub next_attempt_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,11 +178,18 @@ pub struct Video {
     pub favorite: bool,
     #[serde(default)]
     pub collection_ids: Vec<i64>,
+    /// Semua berkas yang sudah diunduh untuk video ini.
+    #[serde(default)]
+    pub files: Vec<VideoFile>,
+    /// Resolusi yang tersedia di sumber (kosong bila belum diketahui).
+    #[serde(default)]
+    pub available_heights: Vec<u32>,
 }
 
 impl Video {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let subs: String = row.get("subtitles")?;
+        let heights: Option<String> = row.get("available_heights")?;
         Ok(Video {
             id: row.get("id")?,
             source_url: row.get("source_url")?,
@@ -108,6 +211,8 @@ impl Video {
             last_played_at: row.get("last_played_at")?,
             favorite: row.get::<_, i64>("favorite")? != 0,
             collection_ids: Vec::new(),
+            files: Vec::new(),
+            available_heights: heights.and_then(|h| serde_json::from_str(&h).ok()).unwrap_or_default(),
         })
     }
 }
@@ -262,6 +367,190 @@ impl Db {
                     subs, v.audio_only as i64, v.upload_date, v.downloaded_at
                 ],
             )?;
+            if !v.available_heights.is_empty() {
+                c.execute(
+                    "UPDATE videos SET available_heights = ?2 WHERE id = ?1",
+                    params![v.id, serde_json::to_string(&v.available_heights).unwrap_or_default()],
+                )?;
+            }
+            for f in &v.files {
+                insert_file(c, &v.id, f)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Menambah (atau mengganti) satu berkas resolusi untuk video yang sudah ada.
+    pub fn add_file(&self, video_id: &str, f: &VideoFile) -> AppResult<()> {
+        self.with(|c| insert_file(c, video_id, f))
+    }
+
+    pub fn get_file(&self, video_id: &str, label: &str) -> AppResult<Option<VideoFile>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT * FROM video_files WHERE video_id = ?1 AND label = ?2",
+                params![video_id, label],
+                VideoFile::from_row,
+            )
+            .optional()?)
+        })
+    }
+
+    /// Menghapus satu berkas dari pustaka. Bila itu berkas utama, berkas lain
+    /// (resolusi tertinggi) dijadikan berkas utama. Mengembalikan `false` bila
+    /// berkas itu satu-satunya (hapus videonya saja).
+    pub fn remove_file(&self, video_id: &str, label: &str) -> AppResult<bool> {
+        self.with(|c| {
+            let files = files_for(c, video_id)?;
+            if files.len() <= 1 {
+                return Ok(false);
+            }
+            let Some(target) = files.iter().find(|f| f.label == label) else {
+                return Err(AppError::NotFound(format!("berkas {label}")));
+            };
+            c.execute("DELETE FROM video_files WHERE video_id = ?1 AND label = ?2", params![video_id, label])?;
+            let primary: String = c.query_row("SELECT file_path FROM videos WHERE id = ?1", [video_id], |r| r.get(0))?;
+            if primary == target.file_path {
+                if let Some(next) = files.iter().find(|f| f.label != label) {
+                    c.execute(
+                        "UPDATE videos SET file_path = ?2, width = ?3, height = ?4, filesize = ?5, audio_only = ?6 WHERE id = ?1",
+                        params![video_id, next.file_path, next.width, next.height, next.filesize, (next.label == "audio") as i64],
+                    )?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn set_available_heights(&self, video_id: &str, heights: &[u32]) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE videos SET available_heights = ?2 WHERE id = ?1",
+                params![video_id, serde_json::to_string(heights).unwrap_or_default()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn set_subtitles(&self, video_id: &str, subs: &[Subtitle]) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE videos SET subtitles = ?2 WHERE id = ?1",
+                params![video_id, serde_json::to_string(subs).unwrap_or_else(|_| "[]".into())],
+            )?;
+            Ok(())
+        })
+    }
+
+    // ---------- Riwayat unduhan ----------
+
+    pub fn save_job(&self, id: &str, data: &str, created_at: i64) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO download_jobs(id, data, created_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                params![id, data, created_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_jobs(&self, ids: &[String]) -> AppResult<()> {
+        self.with(|c| {
+            let mut stmt = c.prepare_cached("DELETE FROM download_jobs WHERE id = ?1")?;
+            for id in ids {
+                stmt.execute([id])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Memuat riwayat (paling lama dulu) dan membuang entri yang terlalu tua
+    /// bila jumlahnya melewati `keep`.
+    pub fn load_jobs(&self, keep: usize) -> AppResult<Vec<String>> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM download_jobs WHERE id NOT IN
+                    (SELECT id FROM download_jobs ORDER BY created_at DESC LIMIT ?1)",
+                [keep as i64],
+            )?;
+            let mut stmt = c.prepare("SELECT data FROM download_jobs ORDER BY created_at ASC")?;
+            let rows = stmt.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    // ---------- Antrean subtitle ----------
+
+    pub fn queue_subtitles(&self, video_id: &str, langs: &str, error: Option<&str>, next_attempt_at: i64) -> AppResult<()> {
+        self.with(|c| {
+            let now = now_ms();
+            c.execute(
+                "INSERT INTO subtitle_jobs(video_id, langs, status, attempts, last_error, created_at, updated_at, next_attempt_at)
+                 VALUES (?1, ?2, 'pending', 0, ?3, ?4, ?4, ?5)
+                 ON CONFLICT(video_id, langs) DO UPDATE SET status = 'pending', last_error = excluded.last_error,
+                    updated_at = excluded.updated_at, next_attempt_at = excluded.next_attempt_at",
+                params![video_id, langs, error, now, next_attempt_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_subtitle_job(
+        &self,
+        video_id: &str,
+        langs: &str,
+        status: &str,
+        error: Option<&str>,
+        next_attempt_at: i64,
+        bump_attempts: bool,
+    ) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE subtitle_jobs SET status = ?3, last_error = COALESCE(?4, last_error), next_attempt_at = ?5,
+                    attempts = attempts + ?6, updated_at = ?7 WHERE video_id = ?1 AND langs = ?2",
+                params![video_id, langs, status, error, next_attempt_at, bump_attempts as i64, now_ms()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn remove_subtitle_job(&self, video_id: &str, langs: &str) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM subtitle_jobs WHERE video_id = ?1 AND langs = ?2", params![video_id, langs])?;
+            Ok(())
+        })
+    }
+
+    pub fn list_subtitle_jobs(&self) -> AppResult<Vec<SubtitleJob>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT s.video_id, v.title, s.langs, s.status, s.attempts, s.last_error, s.created_at, s.next_attempt_at
+                 FROM subtitle_jobs s JOIN videos v ON v.id = s.video_id ORDER BY s.created_at ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SubtitleJob {
+                        video_id: r.get(0)?,
+                        title: r.get(1)?,
+                        langs: r.get(2)?,
+                        status: r.get(3)?,
+                        attempts: r.get(4)?,
+                        last_error: r.get(5)?,
+                        created_at: r.get(6)?,
+                        next_attempt_at: r.get(7)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Subtitle tertunda yang waktunya dicoba lagi (status lari dianggap tertunda
+    /// bila aplikasi sempat ditutup di tengah jalan).
+    pub fn reset_running_subtitle_jobs(&self) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("UPDATE subtitle_jobs SET status = 'pending' WHERE status = 'running'", [])?;
             Ok(())
         })
     }
@@ -273,6 +562,7 @@ impl Db {
                 .optional()?
                 .ok_or_else(|| AppError::NotFound(format!("video {id}")))?;
             v.collection_ids = collection_ids_for(c, id)?;
+            v.files = files_for(c, id)?;
             Ok(v)
         })
     }
@@ -326,6 +616,7 @@ impl Db {
                 .collect::<Result<Vec<_>, _>>()?;
             for v in videos.iter_mut() {
                 v.collection_ids = collection_ids_for(c, &v.id)?;
+                v.files = files_for(c, &v.id)?;
             }
             Ok(videos)
         })
@@ -434,6 +725,26 @@ impl Db {
     }
 }
 
+fn files_for(c: &Connection, video_id: &str) -> AppResult<Vec<VideoFile>> {
+    let mut stmt = c.prepare_cached(
+        "SELECT * FROM video_files WHERE video_id = ?1 ORDER BY label = 'audio', COALESCE(height, 0) DESC",
+    )?;
+    let files = stmt.query_map([video_id], VideoFile::from_row)?.collect::<Result<Vec<_>, _>>()?;
+    Ok(files)
+}
+
+fn insert_file(c: &Connection, video_id: &str, f: &VideoFile) -> AppResult<()> {
+    c.execute(
+        "INSERT INTO video_files (video_id, label, width, height, file_path, filesize, vcodec, acodec, fps, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(video_id, label) DO UPDATE SET width = excluded.width, height = excluded.height,
+            file_path = excluded.file_path, filesize = excluded.filesize, vcodec = excluded.vcodec,
+            acodec = excluded.acodec, fps = excluded.fps",
+        params![video_id, f.label, f.width, f.height, f.file_path, f.filesize, f.vcodec, f.acodec, f.fps, f.created_at],
+    )?;
+    Ok(())
+}
+
 fn collection_ids_for(c: &Connection, video_id: &str) -> AppResult<Vec<i64>> {
     let mut stmt = c.prepare_cached("SELECT collection_id FROM collection_items WHERE video_id = ?1")?;
     let ids = stmt
@@ -468,7 +779,34 @@ mod tests {
             last_played_at: None,
             favorite: false,
             collection_ids: vec![],
+            files: vec![],
+            available_heights: vec![],
         }
+    }
+
+    #[test]
+    fn migrates_old_library_to_files() {
+        let dir = std::env::temp_dir().join(format!("ttk-mig-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute(
+                "INSERT INTO videos (id, source_url, title, file_path, height, width, filesize, downloaded_at)
+                 VALUES ('x', 'u', 'Lama', '/tmp/x.mp4', 720, 1280, 99, 1)",
+                [],
+            )
+            .unwrap();
+            c.execute_batch("PRAGMA user_version = 1").unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let v = db.get_video("x").unwrap();
+        assert_eq!(v.files.len(), 1);
+        assert_eq!(v.files[0].label, "720p");
+        assert_eq!(v.files[0].filesize, 99);
+        assert!(v.available_heights.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -498,6 +836,50 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].collection_ids, vec![cid]);
         assert_eq!(db.list_collections().unwrap()[0].video_count, 1);
+
+        // Berkas dan resolusi tambahan.
+        let file = |label: &str, h: i64, path: &str| VideoFile {
+            label: label.into(),
+            width: Some(h * 16 / 9),
+            height: Some(h),
+            file_path: path.into(),
+            filesize: 10,
+            vcodec: None,
+            acodec: None,
+            fps: None,
+            created_at: now_ms(),
+        };
+        db.add_file("b", &file("1080p", 1080, "/tmp/b.mp4")).unwrap();
+        db.add_file("b", &file("480p", 480, "/tmp/b 480p.mp4")).unwrap();
+        db.set_available_heights("b", &[1080, 720, 480]).unwrap();
+        let b = db.get_video("b").unwrap();
+        assert_eq!(b.files.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), vec!["1080p", "480p"]);
+        assert_eq!(b.available_heights, vec![1080, 720, 480]);
+        assert!(db.remove_file("b", "1080p").unwrap());
+        let b = db.get_video("b").unwrap();
+        assert_eq!(b.file_path, "/tmp/b 480p.mp4");
+        assert_eq!(b.height, Some(480));
+        assert!(!db.remove_file("b", "480p").unwrap());
+
+        // Riwayat unduhan tersimpan dan dipangkas.
+        for i in 0..5 {
+            db.save_job(&format!("j{i}"), &format!("{{\"n\":{i}}}"), i).unwrap();
+        }
+        db.save_job("j4", "{\"n\":44}", 4).unwrap();
+        let jobs = db.load_jobs(3).unwrap();
+        assert_eq!(jobs, vec!["{\"n\":2}", "{\"n\":3}", "{\"n\":44}"]);
+        db.delete_jobs(&["j2".into()]).unwrap();
+        assert_eq!(db.load_jobs(10).unwrap().len(), 2);
+
+        // Antrean subtitle.
+        db.queue_subtitles("b", "id,en", Some("HTTP 429"), 0).unwrap();
+        let sj = db.list_subtitle_jobs().unwrap();
+        assert_eq!(sj.len(), 1);
+        assert_eq!(sj[0].title, "Masak Rendang");
+        db.update_subtitle_job("b", "id,en", "failed", Some("lagi"), 5, true).unwrap();
+        assert_eq!(db.list_subtitle_jobs().unwrap()[0].attempts, 1);
+        db.remove_subtitle_job("b", "id,en").unwrap();
+        assert!(db.list_subtitle_jobs().unwrap().is_empty());
 
         db.delete_video("a").unwrap();
         assert_eq!(db.list_collections().unwrap()[0].video_count, 0);

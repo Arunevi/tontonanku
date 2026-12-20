@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::db::{Collection, Settings, Video, VideoQuery};
-use crate::downloader::{self, ytdlp::Entry, DownloadJob, EnqueueResult, InspectResult, Quality};
+use crate::db::{Collection, Settings, Subtitle, SubtitleJob, Video, VideoQuery};
+use crate::downloader::{self, subtitles, ytdlp::Entry, DownloadJob, EnqueueResult, InspectResult, Quality};
 use crate::error::{AppError, AppResult};
 use crate::library;
 use crate::state::AppState;
@@ -19,13 +19,21 @@ pub async fn inspect_url(app: AppHandle, url: String) -> AppResult<InspectResult
     downloader::inspect(&app, &url).await
 }
 
+/// `qualities` boleh berisi lebih dari satu (mis. `["720p", "1080p"]`): satu
+/// pekerjaan dibuat untuk setiap kualitas. `quality` tunggal tetap diterima.
 #[tauri::command]
-pub fn add_downloads(app: AppHandle, entries: Vec<Entry>, quality: Option<String>) -> AppResult<EnqueueResult> {
-    let quality = {
-        let st = app.state_ref();
-        Quality::parse(&quality.unwrap_or_else(|| st.settings().default_quality))
+pub fn add_downloads(
+    app: AppHandle,
+    entries: Vec<Entry>,
+    quality: Option<String>,
+    qualities: Option<Vec<String>>,
+) -> AppResult<EnqueueResult> {
+    let list: Vec<Quality> = match (qualities, quality) {
+        (Some(qs), _) if !qs.is_empty() => qs.iter().map(|q| Quality::parse(q)).collect(),
+        (_, Some(q)) => vec![Quality::parse(&q)],
+        _ => vec![Quality::parse(&app.state_ref().settings().default_quality)],
     };
-    downloader::enqueue(&app, entries, quality)
+    downloader::enqueue(&app, entries, list)
 }
 
 #[tauri::command]
@@ -78,6 +86,100 @@ pub fn set_favorite(state: State<'_, AppState>, id: String, favorite: bool) -> A
 #[tauri::command]
 pub fn save_position(state: State<'_, AppState>, id: String, position: f64) -> AppResult<()> {
     state.db.save_position(&id, position.max(0.0))
+}
+
+/// Resolusi yang tersedia di sumber. Untuk video lama, dibaca dari `.info.json` lalu disimpan.
+#[tauri::command]
+pub fn available_heights(state: State<'_, AppState>, id: String) -> AppResult<Vec<u32>> {
+    let video = state.db.get_video(&id)?;
+    if !video.available_heights.is_empty() {
+        return Ok(video.available_heights);
+    }
+    let info = downloader::ytdlp::read_info(std::path::Path::new(&video.file_path));
+    let heights = downloader::ytdlp::heights_from_info(&info);
+    if !heights.is_empty() {
+        state.db.set_available_heights(&id, &heights)?;
+    }
+    Ok(heights)
+}
+
+/// Menghapus satu resolusi (berkas) dari video yang punya lebih dari satu berkas.
+#[tauri::command]
+pub fn delete_video_file(app: AppHandle, state: State<'_, AppState>, id: String, label: String) -> AppResult<()> {
+    let file = state
+        .db
+        .get_file(&id, &label)?
+        .ok_or_else(|| AppError::NotFound(format!("berkas {label}")))?;
+    if !state.db.remove_file(&id, &label)? {
+        return Err(AppError::Other(
+            "Ini satu-satunya berkas video ini. Hapus videonya dari menu kartu kalau ingin membuangnya.".into(),
+        ));
+    }
+    match std::fs::remove_file(&file.file_path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &id);
+    Ok(())
+}
+
+/// Detail teknis semua berkas milik video (ukuran, codec, bitrate, dll.).
+#[tauri::command]
+pub async fn inspect_video(app: AppHandle, id: String) -> AppResult<library::Inspection> {
+    let video = app.state_ref().db.get_video(&id)?;
+    Ok(library::inspect(&app, &video).await)
+}
+
+/// Menampilkan berkas di Finder / Explorer. Hanya untuk berkas milik pustaka.
+#[tauri::command]
+pub fn reveal_file(state: State<'_, AppState>, id: String, path: String) -> AppResult<()> {
+    let video = state.db.get_video(&id)?;
+    let info = downloader::ytdlp::info_path(std::path::Path::new(&video.file_path));
+    let known = video.files.iter().any(|f| f.file_path == path)
+        || video.file_path == path
+        || video.thumbnail_path.as_deref() == Some(path.as_str())
+        || video.subtitles.iter().any(|s| s.path == path)
+        || info.to_string_lossy() == path;
+    if !known {
+        return Err(AppError::NotFound("berkas di pustaka".into()));
+    }
+    library::reveal(std::path::Path::new(&path))
+}
+
+// ---------- Subtitle ----------
+
+#[tauri::command]
+pub fn subtitle_options(state: State<'_, AppState>, id: String) -> AppResult<Vec<subtitles::SubtitleOption>> {
+    let video = state.db.get_video(&id)?;
+    let info = downloader::ytdlp::read_info(std::path::Path::new(&video.file_path));
+    Ok(subtitles::options_from_info(&info))
+}
+
+#[tauri::command]
+pub async fn download_subtitles(app: AppHandle, id: String, langs: String) -> AppResult<Vec<Subtitle>> {
+    let langs = langs.trim().to_string();
+    if langs.is_empty() || langs.contains(char::is_whitespace) {
+        return Err(AppError::Other("Bahasa subtitle tidak valid.".into()));
+    }
+    subtitles::download_now(&app, &id, &langs).await
+}
+
+#[tauri::command]
+pub fn list_subtitle_jobs(state: State<'_, AppState>) -> AppResult<Vec<SubtitleJob>> {
+    state.db.list_subtitle_jobs()
+}
+
+#[tauri::command]
+pub async fn retry_subtitle_job(app: AppHandle, id: String, langs: String) -> AppResult<()> {
+    subtitles::retry_now(&app, &id, &langs).await
+}
+
+#[tauri::command]
+pub fn remove_subtitle_job(app: AppHandle, state: State<'_, AppState>, id: String, langs: String) -> AppResult<()> {
+    state.db.remove_subtitle_job(&id, &langs)?;
+    let _ = app.emit(subtitles::EVENT_SUBTITLES, &id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -142,9 +244,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 pub fn update_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
     let mut s = settings;
     s.max_parallel = s.max_parallel.clamp(1, 6);
-    if !matches!(s.default_quality.as_str(), "best" | "1080p" | "720p" | "audio") {
-        s.default_quality = "best".into();
-    }
+    s.default_quality = Quality::parse(&s.default_quality).label();
     if !matches!(s.theme.as_str(), "dark" | "light") {
         s.theme = "dark".into();
     }

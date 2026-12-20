@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::{Subtitle, Video};
+use crate::db::{Subtitle, Video, VideoFile};
 use crate::error::AppError;
 
 /// Penanda di stdout supaya baris kita mudah dibedakan dari log yt-dlp lain.
@@ -13,25 +13,28 @@ pub const PROGRESS_TAG: &str = "TTKP|";
 pub const POSTPROCESS_TAG: &str = "TTKPP|";
 pub const DONE_TAG: &str = "TTKDONE|";
 pub const ENTRY_TAG: &str = "TTKENTRY\t";
+pub const META_TAG: &str = "TTKMETA|";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// Kualitas unduhan: "best", tinggi tertentu ("1080p", "480p", …) atau "audio".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quality {
     Best,
-    #[serde(rename = "1080p")]
-    P1080,
-    #[serde(rename = "720p")]
-    P720,
+    Height(u32),
     Audio,
 }
 
 impl Quality {
     pub fn parse(s: &str) -> Quality {
-        match s {
-            "1080p" => Quality::P1080,
-            "720p" => Quality::P720,
+        let s = s.trim().to_ascii_lowercase();
+        match s.as_str() {
             "audio" => Quality::Audio,
-            _ => Quality::Best,
+            "best" | "" => Quality::Best,
+            _ => s
+                .strip_suffix('p')
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|h| (100..=4320).contains(h))
+                .map(Quality::Height)
+                .unwrap_or(Quality::Best),
         }
     }
 
@@ -39,28 +42,23 @@ impl Quality {
         matches!(self, Quality::Audio)
     }
 
+    /// Label stabil yang dipakai di UI dan database ("best", "720p", "audio").
+    pub fn label(self) -> String {
+        match self {
+            Quality::Best => "best".into(),
+            Quality::Height(h) => format!("{h}p"),
+            Quality::Audio => "audio".into(),
+        }
+    }
+
     /// Argumen pemilihan format. Kita mengutamakan H.264 + AAC di wadah MP4
     /// karena itu yang paling pasti bisa diputar oleh WebView (WKWebView di macOS).
     fn format_args(self) -> Vec<String> {
         let sort = "vcodec:h264,res,acodec:aac".to_string();
+        let video = |f: String| vec!["-f".into(), f, "-S".into(), sort.clone(), "--merge-output-format".into(), "mp4".into()];
         match self {
-            Quality::Best => vec!["-f".into(), "bv*+ba/b".into(), "-S".into(), sort, "--merge-output-format".into(), "mp4".into()],
-            Quality::P1080 => vec![
-                "-f".into(),
-                "bv*[height<=1080]+ba/b[height<=1080]/b".into(),
-                "-S".into(),
-                sort,
-                "--merge-output-format".into(),
-                "mp4".into(),
-            ],
-            Quality::P720 => vec![
-                "-f".into(),
-                "bv*[height<=720]+ba/b[height<=720]/b".into(),
-                "-S".into(),
-                sort,
-                "--merge-output-format".into(),
-                "mp4".into(),
-            ],
+            Quality::Best => video("bv*+ba/b".into()),
+            Quality::Height(h) => video(format!("bv*[height<={h}]+ba/b[height<={h}]/b")),
             Quality::Audio => vec![
                 "-f".into(),
                 "ba[acodec^=mp4a]/ba/b".into(),
@@ -69,6 +67,19 @@ impl Quality {
                 "m4a".into(),
             ],
         }
+    }
+}
+
+impl Serialize for Quality {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.label())
+    }
+}
+
+impl<'de> Deserialize<'de> for Quality {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(Quality::parse(&s))
     }
 }
 
@@ -144,7 +155,9 @@ pub fn expand_args(url: &str) -> Vec<String> {
         "--flat-playlist".into(),
         "--ignore-errors".into(),
         "--print".into(),
-        format!("{ENTRY_TAG}%(id)s\t%(title)s\t%(ie_key,extractor_key)s\t%(webpage_url,url)s\t%(duration)s\t%(playlist_title)s"),
+        // Dua kolom terakhir (tinggi & codec tiap format) hanya terisi untuk video tunggal;
+        // entri playlist yang "flat" tidak punya daftar format.
+        format!("{ENTRY_TAG}%(id)s\t%(title)s\t%(ie_key,extractor_key)s\t%(webpage_url,url)s\t%(duration)s\t%(playlist_title)s\t%(formats.:.height)j\t%(formats.:.vcodec)j"),
         url.to_string(),
     ]);
     args
@@ -160,6 +173,9 @@ pub struct Entry {
     pub duration: Option<f64>,
     #[serde(default, skip_deserializing)]
     pub playlist_title: Option<String>,
+    /// Resolusi video yang tersedia di sumber (tinggi piksel, menurun). Kosong bila tidak diketahui.
+    #[serde(default)]
+    pub heights: Vec<u32>,
 }
 
 fn field(s: Option<&str>) -> Option<String> {
@@ -175,12 +191,48 @@ pub fn parse_entry(line: &str) -> Option<Entry> {
     let url = field(parts.next()).unwrap_or_default();
     let duration = field(parts.next()).and_then(|d| d.parse::<f64>().ok());
     let playlist_title = field(parts.next());
+    let heights = match (field(parts.next()), field(parts.next())) {
+        (Some(h), Some(v)) => {
+            let hs: Vec<Option<f64>> = serde_json::from_str(&h).unwrap_or_default();
+            let vs: Vec<Option<String>> = serde_json::from_str(&v).unwrap_or_default();
+            playable_heights(hs.iter().map(|h| h.map(|x| x as i64)).zip(vs.iter().map(|v| v.as_deref())))
+        }
+        _ => Vec::new(),
+    };
     let url = if ie.eq_ignore_ascii_case("youtube") {
         format!("https://www.youtube.com/watch?v={id}")
     } else {
         url
     };
-    Some(Entry { title: title.unwrap_or_else(|| id.clone()), id, url, duration, playlist_title })
+    Some(Entry { title: title.unwrap_or_else(|| id.clone()), id, url, duration, playlist_title, heights })
+}
+
+/// Memilih tinggi video yang bisa diputar WebView dari daftar format (tinggi, vcodec).
+/// Diutamakan H.264; bila sumber tidak punya H.264 sama sekali, semua format video dipakai.
+pub fn playable_heights<'a>(formats: impl Iterator<Item = (Option<i64>, Option<&'a str>)>) -> Vec<u32> {
+    let video: Vec<(u32, bool)> = formats
+        .filter_map(|(h, v)| {
+            let h = h.filter(|h| *h >= 100)? as u32;
+            let v = v.unwrap_or("none").to_ascii_lowercase();
+            if v == "none" {
+                return None;
+            }
+            Some((h, v.starts_with("avc") || v.starts_with("h264")))
+        })
+        .collect();
+    let any_h264 = video.iter().any(|(_, h264)| *h264);
+    let mut out: Vec<u32> = video.into_iter().filter(|(_, h264)| *h264 || !any_h264).map(|(h, _)| h).collect();
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out.dedup();
+    out
+}
+
+/// Tinggi yang tersedia menurut berkas `.info.json` hasil unduhan.
+pub fn heights_from_info(info: &serde_json::Value) -> Vec<u32> {
+    let Some(formats) = info.get("formats").and_then(|f| f.as_array()) else { return Vec::new() };
+    playable_heights(formats.iter().map(|f| {
+        (f.get("height").and_then(|h| h.as_i64()), f.get("vcodec").and_then(|v| v.as_str()))
+    }))
 }
 
 /// Mengambil ID video dari URL YouTube (`watch?v=…`, `youtu.be/…`, `shorts/…`).
@@ -203,7 +255,11 @@ pub fn video_id_from_url(url: &str) -> Option<String> {
 }
 
 /// Argumen untuk mengunduh satu video ke `dir`.
-pub fn download_args(url: &str, dir: &Path, quality: Quality) -> Vec<String> {
+///
+/// `extra` berarti video ini sudah ada di pustaka dan yang diunduh adalah resolusi
+/// tambahan: berkasnya diberi akhiran resolusi, dan info/thumbnail/subtitle tidak
+/// diunduh ulang.
+pub fn download_args(url: &str, dir: &Path, quality: Quality, extra: bool) -> Vec<String> {
     let mut args = common_args();
     args.extend([
         "--newline".into(),
@@ -225,13 +281,19 @@ pub fn download_args(url: &str, dir: &Path, quality: Quality) -> Vec<String> {
         "--progress-template".into(),
         format!("postprocess:{POSTPROCESS_TAG}%(progress.postprocessor)s|%(progress.status)s"),
         "--print".into(),
+        format!("after_move:{META_TAG}%(height)s|%(width)s|%(vcodec)s|%(acodec)s|%(fps)s"),
+        "--print".into(),
         format!("after_move:{DONE_TAG}%(filepath)s"),
-        "--write-info-json".into(),
-        "--write-thumbnail".into(),
-        "--convert-thumbnails".into(),
-        "jpg".into(),
     ]);
-    if !quality.is_audio() {
+    if !extra {
+        args.extend([
+            "--write-info-json".into(),
+            "--write-thumbnail".into(),
+            "--convert-thumbnails".into(),
+            "jpg".into(),
+        ]);
+    }
+    if !quality.is_audio() && !extra {
         args.extend([
             "--write-subs".into(),
             "--write-auto-subs".into(),
@@ -244,15 +306,91 @@ pub fn download_args(url: &str, dir: &Path, quality: Quality) -> Vec<String> {
         ]);
     }
     args.extend(quality.format_args());
+    let name = match (extra, quality) {
+        (false, _) => "%(title).150B [%(id)s].%(ext)s",
+        (true, Quality::Audio) => "%(title).150B [%(id)s] audio.%(ext)s",
+        (true, _) => "%(title).150B [%(id)s] %(height)sp.%(ext)s",
+    };
     args.extend([
         "-o".into(),
-        dir.join("%(channel,uploader|Lainnya).80B")
-            .join("%(title).150B [%(id)s].%(ext)s")
-            .to_string_lossy()
-            .into_owned(),
+        dir.join("%(channel,uploader|Lainnya).80B").join(name).to_string_lossy().into_owned(),
         url.to_string(),
     ]);
     args
+}
+
+/// Argumen untuk mengunduh subtitle saja (tanpa video) di samping berkas `file`.
+/// `langs` mengikuti format `--sub-langs` yt-dlp, mis. `id,en` atau `ja`.
+pub fn subtitle_args(url: &str, file: &Path, langs: &str) -> Vec<String> {
+    let mut args = common_args();
+    // `%` di nama berkas harus di-escape agar tidak dibaca sebagai template yt-dlp.
+    let stem = file.with_extension("").to_string_lossy().replace('%', "%%");
+    args.extend([
+        "--skip-download".into(),
+        "--no-playlist".into(),
+        "--no-simulate".into(),
+        "--write-subs".into(),
+        "--write-auto-subs".into(),
+        "--sub-langs".into(),
+        langs.to_string(),
+        "--sub-format".into(),
+        "vtt/best".into(),
+        "--convert-subs".into(),
+        "vtt".into(),
+        "--retries".into(),
+        "3".into(),
+        "-o".into(),
+        format!("{stem}.%(ext)s"),
+        url.to_string(),
+    ]);
+    args
+}
+
+/// Info teknis berkas hasil unduhan, dicetak yt-dlp setelah berkas dipindah.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FileMeta {
+    pub height: Option<i64>,
+    pub width: Option<i64>,
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub fps: Option<f64>,
+}
+
+pub fn parse_meta(line: &str) -> Option<FileMeta> {
+    let rest = line.trim().strip_prefix(META_TAG)?;
+    let p: Vec<&str> = rest.split('|').collect();
+    let get = |i: usize| field(p.get(i).copied()).filter(|v| v != "none");
+    Some(FileMeta {
+        height: get(0).and_then(|v| num::<i64>(&v)),
+        width: get(1).and_then(|v| num::<i64>(&v)),
+        vcodec: get(2),
+        acodec: get(3),
+        fps: get(4).and_then(|v| v.parse().ok()),
+    })
+}
+
+/// Membaca daftar subtitle `.vtt` di samping berkas video.
+pub fn scan_subtitles(file: &Path) -> Vec<Subtitle> {
+    let stem = file.with_extension("");
+    let mut subtitles = Vec::new();
+    if let (Some(dir), Some(name)) = (file.parent(), stem.file_name()) {
+        let prefix = format!("{}.", name.to_string_lossy());
+        if let Ok(read) = std::fs::read_dir(dir) {
+            for entry in read.flatten() {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if fname.starts_with(&prefix) && fname.ends_with(".vtt") {
+                    let lang = fname[prefix.len()..fname.len() - 4].to_string();
+                    // Lewati berkas rendisi lain (mis. "judul [id] 720p.en.vtt" tidak dibuat, tapi jaga-jaga).
+                    if lang.is_empty() || lang.contains(' ') {
+                        continue;
+                    }
+                    subtitles.push(Subtitle { lang, path: entry.path().to_string_lossy().into_owned() });
+                }
+            }
+        }
+    }
+    subtitles.sort_by(|a, b| a.lang.cmp(&b.lang));
+    subtitles
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -356,6 +494,12 @@ pub fn classify_error(stderr: &[String]) -> AppError {
     AppError::YtDlp(format!("yt-dlp gagal: {last}"))
 }
 
+/// Apakah stderr menunjukkan subtitle gagal diunduh (bukan sekadar tidak tersedia).
+pub fn subtitles_failed(stderr: &[String]) -> bool {
+    let lower = stderr.join("\n").to_lowercase();
+    lower.contains("unable to download video subtitles") || lower.contains("unable to download subtitles")
+}
+
 /// Pesan untuk masalah yang tidak menggagalkan unduhan.
 pub fn nonfatal_warning(stderr: &[String]) -> Option<String> {
     let lower = stderr.join("\n").to_lowercase();
@@ -372,15 +516,88 @@ pub fn nonfatal_warning(stderr: &[String]) -> Option<String> {
     }
 }
 
+fn vtt_time(s: &str) -> Option<f64> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    let mut total = 0.0;
+    for p in &parts {
+        total = total * 60.0 + p.replace(',', ".").parse::<f64>().ok()?;
+    }
+    (!parts.is_empty()).then_some(total)
+}
+
+fn strip_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut depth = 0;
+    for ch in line.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Merapikan subtitle otomatis YouTube. Formatnya "bergulir": setiap cue mengulang
+/// baris sebelumnya dan memuat tag waktu per kata, sehingga tampil dobel dan
+/// berkedip di pemutar. Hasilnya satu baris baru per cue, seperti di YouTube.
+/// Mengembalikan `None` bila berkas bukan format bergulir (subtitle buatan manusia).
+pub fn clean_vtt(input: &str) -> Option<String> {
+    let rolling = input.contains("</c>") || input.contains("><c>") || input.contains("<00:");
+    if !rolling {
+        return None;
+    }
+    let normalized = input.replace("\r\n", "\n");
+    let mut out = String::from("WEBVTT\n");
+    let mut prev: Vec<String> = Vec::new();
+    for block in normalized.split("\n\n") {
+        let mut timing: Option<&str> = None;
+        let mut text: Vec<String> = Vec::new();
+        for line in block.lines() {
+            if timing.is_none() {
+                if line.contains("-->") {
+                    timing = Some(line);
+                }
+                continue;
+            }
+            let clean = strip_tags(line).trim().to_string();
+            if !clean.is_empty() {
+                text.push(clean);
+            }
+        }
+        let Some(timing) = timing else { continue };
+        let mut it = timing.split_whitespace();
+        let (Some(start), Some(_), Some(end)) = (it.next(), it.next(), it.next()) else { continue };
+        let (Some(a), Some(b)) = (vtt_time(start), vtt_time(end)) else { continue };
+        // Cue 10 ms hanya "membekukan" baris sebelumnya; tidak perlu ditampilkan.
+        if b - a < 0.05 {
+            continue;
+        }
+        let fresh: Vec<&String> = text.iter().filter(|l| !prev.contains(l)).collect();
+        let joined = fresh.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
+        prev = text.clone();
+        if joined.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n{start} --> {end}\n{joined}\n"));
+    }
+    Some(out)
+}
+
+/// Menerapkan [`clean_vtt`] pada berkas di disk (diam-diam bila gagal).
+pub fn clean_vtt_file(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    if let Some(clean) = clean_vtt(&text) {
+        let _ = std::fs::write(path, clean);
+    }
+}
+
 /// Membaca `.info.json` dan berkas pendamping untuk membangun entri pustaka.
-pub fn build_video(file: &Path, source_url: &str, audio_only: bool) -> Result<Video, AppError> {
+pub fn build_video(file: &Path, source_url: &str, audio_only: bool, meta: &FileMeta) -> Result<Video, AppError> {
     let stem = file.with_extension("");
     let stem_str = stem.to_string_lossy().into_owned();
-    let info_path = PathBuf::from(format!("{stem_str}.info.json"));
-    let info: serde_json::Value = std::fs::read_to_string(&info_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(serde_json::Value::Null);
+    let info = read_info(file);
 
     let s = |k: &str| info.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let i = |k: &str| info.get(k).and_then(|v| v.as_i64());
@@ -395,22 +612,25 @@ pub fn build_video(file: &Path, source_url: &str, audio_only: bool) -> Result<Vi
         .find(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned());
 
-    let mut subtitles = Vec::new();
-    if let (Some(dir), Some(name)) = (file.parent(), stem.file_name()) {
-        let prefix = format!("{}.", name.to_string_lossy());
-        if let Ok(read) = std::fs::read_dir(dir) {
-            for entry in read.flatten() {
-                let fname = entry.file_name().to_string_lossy().into_owned();
-                if fname.starts_with(&prefix) && fname.ends_with(".vtt") {
-                    let lang = fname[prefix.len()..fname.len() - 4].to_string();
-                    subtitles.push(Subtitle { lang, path: entry.path().to_string_lossy().into_owned() });
-                }
-            }
-        }
+    let subtitles = scan_subtitles(file);
+    for s in &subtitles {
+        clean_vtt_file(Path::new(&s.path));
     }
-    subtitles.sort_by(|a, b| a.lang.cmp(&b.lang));
 
     let filesize = std::fs::metadata(file).map(|m| m.len() as i64).unwrap_or(0);
+    let width = if audio_only { None } else { meta.width.or_else(|| i("width")) };
+    let height = if audio_only { None } else { meta.height.or_else(|| i("height")) };
+    let primary = VideoFile {
+        label: VideoFile::label_for(height, audio_only),
+        width,
+        height,
+        file_path: file.to_string_lossy().into_owned(),
+        filesize,
+        vcodec: meta.vcodec.clone().or_else(|| s("vcodec")).filter(|v| v != "none"),
+        acodec: meta.acodec.clone().or_else(|| s("acodec")).filter(|v| v != "none"),
+        fps: meta.fps.or_else(|| info.get("fps").and_then(|v| v.as_f64())),
+        created_at: crate::db::now_ms(),
+    };
 
     Ok(Video {
         id,
@@ -420,8 +640,8 @@ pub fn build_video(file: &Path, source_url: &str, audio_only: bool) -> Result<Vi
         channel_id: s("channel_id").or_else(|| s("uploader_id")).unwrap_or_default(),
         description: s("description").unwrap_or_default(),
         duration: info.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        width: if audio_only { None } else { i("width") },
-        height: if audio_only { None } else { i("height") },
+        width,
+        height,
         filesize,
         file_path: file.to_string_lossy().into_owned(),
         thumbnail_path: thumb,
@@ -433,7 +653,21 @@ pub fn build_video(file: &Path, source_url: &str, audio_only: bool) -> Result<Vi
         last_played_at: None,
         favorite: false,
         collection_ids: vec![],
+        files: vec![primary],
+        available_heights: heights_from_info(&info),
     })
+}
+
+/// Path `.info.json` milik berkas video utama.
+pub fn info_path(file: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.info.json", file.with_extension("").to_string_lossy()))
+}
+
+pub fn read_info(file: &Path) -> serde_json::Value {
+    std::fs::read_to_string(info_path(file))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::Value::Null)
 }
 
 /// Validasi URL sederhana sebelum memanggil yt-dlp.
@@ -493,6 +727,47 @@ mod tests {
         assert!(validate_url("https://youtu.be/abc").is_ok());
         assert!(matches!(validate_url("halo"), Err(AppError::InvalidUrl(_))));
         assert!(matches!(validate_url("https://"), Err(AppError::InvalidUrl(_))));
+    }
+
+    #[test]
+    fn parses_quality() {
+        assert_eq!(Quality::parse("1080p"), Quality::Height(1080));
+        assert_eq!(Quality::parse("480P"), Quality::Height(480));
+        assert_eq!(Quality::parse("audio"), Quality::Audio);
+        assert_eq!(Quality::parse("aneh"), Quality::Best);
+        assert_eq!(Quality::Height(720).label(), "720p");
+        assert_eq!(serde_json::to_string(&Quality::Height(360)).unwrap(), "\"360p\"");
+        let q: Quality = serde_json::from_str("\"best\"").unwrap();
+        assert_eq!(q, Quality::Best);
+    }
+
+    #[test]
+    fn parses_entry_heights() {
+        let line = "TTKENTRY\tabc\tJudul\tYoutube\tNA\t60\tNA\t[null, 144, 360, 360, 720, 1080, 1440]\t[\"none\", \"avc1.4d400c\", \"avc1.4d401e\", \"vp9\", \"avc1.4d401f\", \"avc1.640028\", \"vp9\"]";
+        let e = parse_entry(line).unwrap();
+        assert_eq!(e.heights, vec![1080, 720, 360, 144]);
+        let only_vp9 = playable_heights([(Some(1440), Some("vp9")), (Some(720), Some("vp9"))].into_iter());
+        assert_eq!(only_vp9, vec![1440, 720]);
+        assert!(parse_entry("TTKENTRY\tabc\tJ\tYoutube\tNA\t1\tNA\tNA\tNA").unwrap().heights.is_empty());
+    }
+
+    #[test]
+    fn parses_meta_line() {
+        let m = parse_meta("TTKMETA|720|1280|avc1.4d401f|mp4a.40.2|30.0").unwrap();
+        assert_eq!(m.height, Some(720));
+        assert_eq!(m.vcodec.as_deref(), Some("avc1.4d401f"));
+        let a = parse_meta("TTKMETA|NA|NA|none|mp4a.40.2|NA").unwrap();
+        assert_eq!(a.height, None);
+        assert_eq!(a.vcodec, None);
+    }
+
+    #[test]
+    fn cleans_rolling_auto_subs() {
+        let raw = "WEBVTT\nKind: captions\nLanguage: en\n\n00:00:00.160 --> 00:00:02.230 align:start position:0%\n \nhello<00:00:00.480><c> world</c>\n\n00:00:02.230 --> 00:00:02.240 align:start position:0%\nhello world\n \n\n00:00:02.240 --> 00:00:04.110 align:start position:0%\nhello world\nthis<00:00:02.560><c> is</c>\n";
+        let clean = clean_vtt(raw).unwrap();
+        assert_eq!(clean, "WEBVTT\n\n00:00:00.160 --> 00:00:02.230\nhello world\n\n00:00:02.240 --> 00:00:04.110\nthis is\n");
+        assert!(clean_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHalo\n").is_none());
+        assert!(clean_vtt(&clean).is_none());
     }
 
     #[test]

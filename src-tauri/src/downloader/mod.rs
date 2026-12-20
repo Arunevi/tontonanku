@@ -1,6 +1,7 @@
 //! Antrean unduhan. Menjalankan yt-dlp sebagai sidecar, membaca progress dari
 //! stdout baris per baris, lalu meneruskannya ke UI lewat event Tauri.
 
+pub mod subtitles;
 pub mod ytdlp;
 
 use std::collections::HashMap;
@@ -8,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
@@ -20,10 +21,13 @@ pub use ytdlp::Quality;
 pub const EVENT_JOB: &str = "download://job";
 pub const EVENT_REMOVED: &str = "download://removed";
 
+/// Jumlah maksimum riwayat unduhan yang disimpan.
+const HISTORY_KEEP: usize = 300;
+
 /// Ruang kosong minimum sebelum unduhan dimulai.
 const MIN_FREE_BYTES: u64 = 300 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     Queued,
@@ -34,7 +38,7 @@ pub enum JobStatus {
     Canceled,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobError {
     pub kind: String,
     pub message: String,
@@ -46,7 +50,7 @@ impl From<&AppError> for JobError {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadJob {
     pub id: String,
@@ -103,13 +107,36 @@ impl DownloadManager {
         self.lock().jobs.clone()
     }
 
+    /// Memuat riwayat unduhan dari database saat aplikasi dimulai. Unduhan yang
+    /// terputus karena aplikasi ditutup ditandai dibatalkan supaya bisa dicoba lagi.
+    pub fn restore(&self, db: &crate::db::Db) {
+        let rows = db.load_jobs(HISTORY_KEEP).unwrap_or_default();
+        let mut jobs: Vec<DownloadJob> = rows.iter().filter_map(|r| serde_json::from_str(r).ok()).collect();
+        for j in jobs.iter_mut() {
+            if matches!(j.status, JobStatus::Queued | JobStatus::Running | JobStatus::Processing) {
+                j.status = JobStatus::Canceled;
+                j.stage = "Terhenti karena aplikasi ditutup".into();
+                j.speed = None;
+                j.eta = None;
+                if let Ok(data) = serde_json::to_string(&*j) {
+                    let _ = db.save_job(&j.id, &data, j.created_at);
+                }
+            }
+        }
+        self.lock().jobs = jobs;
+    }
+
     fn update<F: FnOnce(&mut DownloadJob)>(&self, app: &AppHandle, id: &str, f: F) {
-        let snapshot = {
+        let (snapshot, changed) = {
             let mut inner = self.lock();
             let Some(job) = inner.jobs.iter_mut().find(|j| j.id == id) else { return };
+            let before = job.status;
             f(job);
-            job.clone()
+            (job.clone(), before != job.status)
         };
+        if changed {
+            persist(app, &snapshot);
+        }
         let _ = app.emit(EVENT_JOB, snapshot);
     }
 
@@ -122,6 +149,23 @@ fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
     app.state::<AppState>()
 }
 
+/// Menyimpan satu pekerjaan ke riwayat di database.
+fn persist(app: &AppHandle, job: &DownloadJob) {
+    if let Ok(data) = serde_json::to_string(job) {
+        if let Err(e) = state(app).db.save_job(&job.id, &data, job.created_at) {
+            log::warn!("gagal menyimpan riwayat unduhan: {e}");
+        }
+    }
+}
+
+/// Apakah kualitas ini sudah ada di pustaka untuk video tersebut.
+fn have_quality(st: &AppState, video_id: &str, quality: Quality) -> bool {
+    match quality {
+        Quality::Best => st.db.video_exists(video_id).unwrap_or(false),
+        q => st.db.get_file(video_id, &q.label()).ok().flatten().is_some(),
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectResult {
@@ -131,6 +175,10 @@ pub struct InspectResult {
     pub current_id: Option<String>,
     /// ID video yang sudah ada di galeri atau sedang di antrean.
     pub existing_ids: Vec<String>,
+    /// Per ID video: label kualitas yang sudah diunduh ("720p", "audio", …).
+    pub downloaded: HashMap<String, Vec<String>>,
+    /// Per ID video: label kualitas yang sedang menunggu/diunduh.
+    pub queued: HashMap<String, Vec<String>>,
 }
 
 /// Membaca isi URL (video tunggal atau playlist) tanpa mengunduh apa pun.
@@ -155,17 +203,34 @@ pub async fn inspect(app: &AppHandle, raw_url: &str) -> AppResult<InspectResult>
     entries.retain(|e| seen.insert(e.id.clone()));
 
     let st = state(app);
+    let mut downloaded: HashMap<String, Vec<String>> = HashMap::new();
+    let mut queued: HashMap<String, Vec<String>> = HashMap::new();
     let existing_ids = {
         let inner = st.downloads.lock();
-        entries
-            .iter()
-            .filter(|e| {
-                inner.jobs.iter().any(|j| {
-                    j.video_id == e.id && !matches!(j.status, JobStatus::Failed | JobStatus::Canceled)
-                }) || st.db.video_exists(&e.id).unwrap_or(false)
-            })
-            .map(|e| e.id.clone())
-            .collect()
+        let mut ids = Vec::new();
+        for e in &entries {
+            let active: Vec<String> = inner
+                .jobs
+                .iter()
+                .filter(|j| j.video_id == e.id && !matches!(j.status, JobStatus::Failed | JobStatus::Canceled | JobStatus::Completed))
+                .map(|j| j.quality.label())
+                .collect();
+            let files: Vec<String> = st
+                .db
+                .get_video(&e.id)
+                .map(|v| v.files.into_iter().map(|f| f.label).collect())
+                .unwrap_or_default();
+            if !active.is_empty() || !files.is_empty() {
+                ids.push(e.id.clone());
+            }
+            if !active.is_empty() {
+                queued.insert(e.id.clone(), active);
+            }
+            if !files.is_empty() {
+                downloaded.insert(e.id.clone(), files);
+            }
+        }
+        ids
     };
     let playlist_title = if entries.len() > 1 {
         entries.iter().find_map(|e| e.playlist_title.clone())
@@ -173,13 +238,19 @@ pub async fn inspect(app: &AppHandle, raw_url: &str) -> AppResult<InspectResult>
         None
     };
     let current_id = ytdlp::video_id_from_url(&url).filter(|id| entries.iter().any(|e| &e.id == id));
-    Ok(InspectResult { entries, playlist_title, current_id, existing_ids })
+    Ok(InspectResult { entries, playlist_title, current_id, existing_ids, downloaded, queued })
 }
 
-/// Menambahkan video hasil `inspect` ke antrean. Video yang sudah ada dilewati.
-pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, quality: Quality) -> AppResult<EnqueueResult> {
+/// Menambahkan video hasil `inspect` ke antrean, satu pekerjaan per kualitas.
+/// Kualitas yang sudah ada di galeri atau sedang di antrean dilewati.
+pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, qualities: Vec<Quality>) -> AppResult<EnqueueResult> {
     for e in &entries {
         ytdlp::validate_url(&e.url)?;
+    }
+    let mut qualities = qualities;
+    qualities.dedup();
+    if qualities.is_empty() {
+        qualities.push(Quality::Best);
     }
     let st = state(app);
     let mut added = Vec::new();
@@ -187,18 +258,21 @@ pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, quality: Quality) ->
     {
         let mut inner = st.downloads.lock();
         for e in entries {
+          for &quality in &qualities {
             let in_queue = inner.jobs.iter().any(|j| {
-                j.video_id == e.id && !matches!(j.status, JobStatus::Failed | JobStatus::Canceled)
+                j.video_id == e.id
+                    && j.quality == quality
+                    && !matches!(j.status, JobStatus::Failed | JobStatus::Canceled | JobStatus::Completed)
             });
-            if in_queue || st.db.video_exists(&e.id).unwrap_or(false) {
-                skipped.push(e.title);
+            if in_queue || have_quality(&st, &e.id, quality) {
+                skipped.push(if qualities.len() > 1 { format!("{} ({})", e.title, quality.label()) } else { e.title.clone() });
                 continue;
             }
             let job = DownloadJob {
                 id: uuid::Uuid::new_v4().to_string(),
-                url: e.url,
-                video_id: e.id,
-                title: e.title,
+                url: e.url.clone(),
+                video_id: e.id.clone(),
+                title: e.title.clone(),
                 quality,
                 status: JobStatus::Queued,
                 stage: "Menunggu giliran".into(),
@@ -216,9 +290,11 @@ pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, quality: Quality) ->
             };
             inner.jobs.push(job.clone());
             added.push(job);
+          }
         }
     }
     for job in &added {
+        persist(app, job);
         let _ = app.emit(EVENT_JOB, job);
     }
     pump(app);
@@ -237,13 +313,23 @@ pub fn pump(app: &AppHandle) {
             .filter(|j| matches!(j.status, JobStatus::Running | JobStatus::Processing))
             .count();
         let free = max.saturating_sub(running);
-        let ids: Vec<String> = inner
+        // Dua kualitas dari video yang sama dijalankan bergiliran, supaya yang
+        // kedua tahu videonya sudah ada dan tidak menimpa berkas pertama.
+        let mut busy_videos: std::collections::HashSet<String> = inner
             .jobs
             .iter()
-            .filter(|j| j.status == JobStatus::Queued)
-            .take(free)
-            .map(|j| j.id.clone())
+            .filter(|j| matches!(j.status, JobStatus::Running | JobStatus::Processing))
+            .map(|j| j.video_id.clone())
             .collect();
+        let mut ids: Vec<String> = Vec::new();
+        for j in inner.jobs.iter().filter(|j| j.status == JobStatus::Queued) {
+            if ids.len() >= free {
+                break;
+            }
+            if busy_videos.insert(j.video_id.clone()) {
+                ids.push(j.id.clone());
+            }
+        }
         for job in inner.jobs.iter_mut().filter(|j| ids.contains(&j.id)) {
             job.status = JobStatus::Running;
             job.stage = "Memulai".into();
@@ -283,13 +369,16 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
         }
     }
 
+    // Video sudah ada di pustaka: yang diunduh adalah resolusi tambahan.
+    let extra = st.db.video_exists(&job.video_id).unwrap_or(false);
     let (mut rx, child) = ytdlp::command(app)?
-        .args(ytdlp::download_args(&job.url, &dir, job.quality))
+        .args(ytdlp::download_args(&job.url, &dir, job.quality, extra))
         .spawn()?;
     st.downloads.lock().children.insert(id.to_string(), child);
 
     let mut stderr_tail: Vec<String> = Vec::new();
     let mut final_path: Option<PathBuf> = None;
+    let mut meta = ytdlp::FileMeta::default();
     let mut exit_code: Option<i32> = None;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_downloaded: u64 = 0;
@@ -342,6 +431,8 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
                             j.speed = None;
                             j.eta = None;
                         });
+                    } else if let Some(m) = ytdlp::parse_meta(line) {
+                        meta = m;
                     } else if let Some(path) = ytdlp::parse_done(line) {
                         final_path = Some(path);
                     }
@@ -391,11 +482,24 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
     // karena error kecil (dengan --ignore-errors, mis. subtitle kena HTTP 429).
     match final_path {
         Some(path) if path.exists() => {
-            let video = ytdlp::build_video(&path, &job.url, job.quality.is_audio())?;
-            st.db.upsert_video(&video)?;
+            let mut warning = ytdlp::nonfatal_warning(&stderr_tail);
+            let video_id = if extra {
+                add_rendition(&st, &job, &path, &meta, &mut warning)?
+            } else {
+                let video = ytdlp::build_video(&path, &job.url, job.quality.is_audio(), &meta)?;
+                st.db.upsert_video(&video)?;
+                video.id
+            };
             library::allow_path(app, &path);
-            let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &video.id);
-            let warning = ytdlp::nonfatal_warning(&stderr_tail);
+            let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &video_id);
+            // Subtitle gagal (mis. HTTP 429): masukkan antrean untuk dicoba lagi nanti.
+            if !extra && !job.quality.is_audio() && ytdlp::subtitles_failed(&stderr_tail) {
+                subtitles::queue_retry(app, &video_id, subtitles::DEFAULT_LANGS, warning.as_deref());
+                warning = Some(format!(
+                    "{} Subtitle masuk antrean dan akan dicoba lagi otomatis, atau unduh dari pemutar.",
+                    warning.unwrap_or_default()
+                ).trim().to_string());
+            }
             let log = (exit_code != Some(0)).then(|| stderr_tail.join("\n"));
             st.downloads.update(app, id, |j| {
                 j.warning = warning;
@@ -413,6 +517,44 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
             })
         }
     }
+}
+
+/// Mencatat berkas resolusi tambahan untuk video yang sudah ada.
+fn add_rendition(
+    st: &AppState,
+    job: &DownloadJob,
+    path: &std::path::Path,
+    meta: &ytdlp::FileMeta,
+    warning: &mut Option<String>,
+) -> AppResult<String> {
+    let audio = job.quality.is_audio();
+    let height = if audio { None } else { meta.height };
+    let label = crate::db::VideoFile::label_for(height, audio);
+    let new_path = path.to_string_lossy().into_owned();
+    // Sumber tidak punya resolusi yang diminta dan yang didapat sudah ada: buang duplikatnya.
+    if let Some(existing) = st.db.get_file(&job.video_id, &label)? {
+        if existing.file_path != new_path && std::path::Path::new(&existing.file_path).exists() {
+            let _ = std::fs::remove_file(path);
+            *warning = Some(format!(
+                "Sumber tidak menyediakan {} untuk video ini. Resolusi terdekat ({label}) sudah ada di galeri.",
+                job.quality.label()
+            ));
+            return Ok(job.video_id.clone());
+        }
+    }
+    let file = crate::db::VideoFile {
+        label,
+        width: if audio { None } else { meta.width },
+        height,
+        file_path: new_path,
+        filesize: std::fs::metadata(path).map(|m| m.len() as i64).unwrap_or(0),
+        vcodec: meta.vcodec.clone(),
+        acodec: meta.acodec.clone(),
+        fps: meta.fps,
+        created_at: crate::db::now_ms(),
+    };
+    st.db.add_file(&job.video_id, &file)?;
+    Ok(job.video_id.clone())
 }
 
 fn finish_job(app: &AppHandle, id: &str, result: AppResult<PathBuf>) {
@@ -440,6 +582,9 @@ fn finish_job(app: &AppHandle, id: &str, result: AppResult<PathBuf>) {
             }
         }
     });
+    if let Some(job) = st.downloads.list().into_iter().find(|j| j.id == id) {
+        persist(app, &job);
+    }
 }
 
 pub fn cancel(app: &AppHandle, id: &str) -> AppResult<()> {
@@ -468,6 +613,7 @@ pub fn cancel(app: &AppHandle, id: &str) -> AppResult<()> {
         let _ = child.kill();
     }
     if let Some(job) = st.downloads.list().into_iter().find(|j| j.id == id) {
+        persist(app, &job);
         let _ = app.emit(EVENT_JOB, job);
     }
     pump(app);
@@ -496,6 +642,7 @@ pub fn cancel_all(app: &AppHandle) -> AppResult<usize> {
         cancel(app, id)?;
     }
     for job in st.downloads.list().into_iter().filter(|j| ids.contains(&j.id)) {
+        persist(app, &job);
         let _ = app.emit(EVENT_JOB, job);
     }
     Ok(ids.len())
@@ -531,6 +678,7 @@ pub fn clear_finished(app: &AppHandle) {
         inner.jobs = keep;
         done.into_iter().map(|j| j.id).collect()
     };
+    let _ = st.db.delete_jobs(&removed);
     let _ = app.emit(EVENT_REMOVED, removed);
 }
 
