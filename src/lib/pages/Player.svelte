@@ -134,7 +134,13 @@
   let lastSaved = video.lastPosition;
   let firstLoad = true;
 
+  /** True setelah pemutar ditutup: media sudah dikosongkan, jadi posisinya (0) tidak boleh disimpan. */
+  let stopped = false;
+
   function savePosition(pos = el?.currentTime ?? 0) {
+    // Saat ditutup atau berganti resolusi, elemen <video> sempat kembali ke 0 dan
+    // memicu event "pause"; jangan sampai itu menimpa posisi tontonan.
+    if (stopped || pendingSwitch) return;
     if (Math.abs(pos - lastSaved) < 1) return;
     lastSaved = pos;
     video.lastPosition = pos;
@@ -544,6 +550,7 @@
 
   onDestroy(() => {
     savePosition();
+    stopped = true;
     clearInterval(saveTimer);
     clearInterval(countdownTimer);
     clearTimeout(hideTimer);

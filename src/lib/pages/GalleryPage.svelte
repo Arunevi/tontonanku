@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDownWideNarrow, ChevronRight, Download, FolderPlus, Heart, Play, Search, Tv, X } from "@lucide/svelte";
+  import { ArrowDownWideNarrow, ChevronRight, Download, FolderPlus, Heart, ListVideo, Play, Search, Tv, X } from "@lucide/svelte";
   import { childrenOf, descendantIds, pathOf } from "../collections";
   import Modal from "../components/Modal.svelte";
   import { api } from "../api";
@@ -67,13 +67,21 @@
   const isDefaultView = $derived(
     !store.filter.search && !store.filter.channel && !store.filter.favoritesOnly && store.filter.collectionId == null,
   );
-  const hero = $derived(
-    isDefaultView
-      ? videos
-          .filter((v) => v.lastPosition > 5 && v.lastPosition < v.duration - 10)
-          .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))[0]
-      : undefined,
+  /** Galeri utama dan halaman koleksi (tanpa pencarian/filter lain) memakai sorotan besar di atas. */
+  const showsHero = $derived(
+    !store.filter.search && !store.filter.channel && !store.filter.favoritesOnly,
   );
+  const isInProgress = (v: Video) => v.lastPosition > 5 && v.lastPosition < v.duration - 10;
+  /** Video yang sedang ditonton; bila tidak ada, video terbaru di galeri/koleksi ini. */
+  const hero = $derived.by(() => {
+    if (!showsHero || videos.length === 0) return undefined;
+    const resume = videos
+      .filter(isInProgress)
+      .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))[0];
+    if (resume) return { video: resume, resume: true };
+    const newest = videos.reduce((a, b) => (b.downloadedAt > a.downloadedAt ? b : a));
+    return { video: newest, resume: false };
+  });
   const heading = $derived(
     collection ? collection.name : store.filter.favoritesOnly ? "Favorit" : "Galeri",
   );
@@ -90,7 +98,8 @@
 <svelte:window {onkeydown} />
 
 {#if hero}
-  {const thumb = $derived(api.fileSrc(hero.thumbnailPath))}
+  {const hv = $derived(hero.video)}
+  {const thumb = $derived(api.fileSrc(hv.thumbnailPath))}
   <section class="relative -mx-10 -mt-7 mb-10 h-[360px] overflow-hidden">
     {#if thumb}
       <img src={thumb} alt="" class="absolute inset-0 size-full scale-110 object-cover blur-[2px]" />
@@ -98,28 +107,64 @@
     <div class="absolute inset-0 bg-gradient-to-r from-bg via-bg/80 to-bg/10"></div>
     <div class="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/30"></div>
     <div class="relative flex h-full max-w-2xl flex-col justify-end px-10 pb-10">
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-accent">Lanjutkan menonton</p>
-      <h1 class="mt-3 font-display text-4xl font-bold leading-tight tracking-tight text-fg">{hero.title}</h1>
-      <p class="mt-2 text-sm text-muted">
-        {hero.channel} · sisa {formatDuration(hero.duration - hero.lastPosition)}
-      </p>
-      <div class="mt-4 h-1 w-72 overflow-hidden rounded-full bg-fg/15">
-        <div class="h-full rounded-full bg-accent" style="width: {(hero.lastPosition / hero.duration) * 100}%"></div>
-      </div>
+      {#if collection}
+        <nav class="flex flex-wrap items-center gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent" aria-label="Lokasi koleksi">
+          <button class="hover:underline" onclick={() => (store.route = "collections")}>Koleksi</button>
+          {#each crumbs.slice(0, -1) as c (c.id)}
+            <ChevronRight class="size-3" />
+            <button class="hover:underline" onclick={() => store.openCollection(c.id)}>{c.name}</button>
+          {/each}
+        </nav>
+        <h1 class="mt-3 font-display text-4xl font-bold leading-tight tracking-tight text-fg">{collection.name}</h1>
+        <p class="mt-2 text-sm text-muted">
+          {videos.length} video · {formatDuration(totalDuration)} total tontonan{subCount
+            ? ` · termasuk ${subCount} subkoleksi (buka lewat menu kiri)`
+            : ""}
+        </p>
+        <p class="mt-4 line-clamp-1 text-sm text-fg/90">
+          <span class="text-muted">{hero.resume ? "Lanjutkan:" : "Terbaru:"}</span> {hv.title}
+          {#if hero.resume}<span class="text-muted"> · sisa {formatDuration(hv.duration - hv.lastPosition)}</span>{/if}
+        </p>
+      {:else}
+        <p class="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+          {hero.resume ? "Lanjutkan menonton" : "Baru ditambahkan"}
+        </p>
+        <h1 class="mt-3 line-clamp-2 font-display text-4xl font-bold leading-tight tracking-tight text-fg">{hv.title}</h1>
+        <p class="mt-2 text-sm text-muted">
+          {hv.channel} · {hero.resume ? `sisa ${formatDuration(hv.duration - hv.lastPosition)}` : formatDuration(hv.duration)}
+        </p>
+      {/if}
+      {#if hero.resume}
+        <div class="mt-4 h-1 w-72 overflow-hidden rounded-full bg-fg/15">
+          <div class="h-full rounded-full bg-accent" style="width: {(hv.lastPosition / hv.duration) * 100}%"></div>
+        </div>
+      {/if}
       <div class="mt-6 flex gap-3">
-        <button class="btn-primary h-11 px-6" onclick={() => store.play(hero, videos)}>
-          <Play class="size-4 fill-current" /> Lanjutkan
+        <button class="btn-primary h-11 px-6" onclick={() => store.play(hv, videos)}>
+          <Play class="size-4 fill-current" /> {hero.resume ? "Lanjutkan" : "Putar"}
         </button>
-        <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.toggleFavorite(hero)}>
-          <Heart class="size-4 {hero.favorite ? 'fill-current text-accent' : ''}" />
-          {hero.favorite ? "Favorit" : "Tambah favorit"}
-        </button>
+        {#if collection}
+          {#if hero.video !== videos[0] || hero.resume}
+            <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.play(videos[0], videos)}>
+              <ListVideo class="size-4" /> Putar dari awal
+            </button>
+          {/if}
+          <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
+            <FolderPlus class="size-4" /> Subkoleksi
+          </button>
+        {:else}
+          <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.toggleFavorite(hv)}>
+            <Heart class="size-4 {hv.favorite ? 'fill-current text-accent' : ''}" />
+            {hv.favorite ? "Favorit" : "Tambah favorit"}
+          </button>
+        {/if}
       </div>
     </div>
   </section>
 {/if}
 
 <header class="flex items-end justify-between gap-6 {hero ? '' : 'pt-4'}">
+  {#if !(collection && hero)}
   <div>
     {#if collection}
       <nav class="flex flex-wrap items-center gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent" aria-label="Lokasi koleksi">
@@ -137,12 +182,13 @@
         : ""}
     </p>
   </div>
-  {#if collection}
+  {/if}
+  {#if collection && !hero}
     <button class="btn-soft ml-auto shrink-0" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
       <FolderPlus class="size-4" /> Subkoleksi
     </button>
   {/if}
-  <div class="relative w-80">
+  <div class="relative ml-auto w-80">
     <Search class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
     <input
       bind:this={searchEl}
