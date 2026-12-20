@@ -50,10 +50,13 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # Cache dependensi Rust per target. Tetap disimpan walau build gagal,
+      # supaya percobaan berikutnya tidak mengompilasi ulang semua crate.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           key: ${{ matrix.target }}
+          cache-on-failure: true
 
       - name: Pasang dependensi
         run: npm ci
