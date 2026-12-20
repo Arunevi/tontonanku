@@ -49,11 +49,12 @@ export function resolutionLabel(height: number | null | undefined, audioOnly = f
 }
 
 /** Pilihan kualitas umum (dipakai di Pengaturan dan form Unduh). */
-export const qualityChoices: Quality[] = ["best", "1080p", "720p", "480p", "360p", "audio"];
+export const qualityChoices: Quality[] = ["best", "2160p", "1440p", "1080p", "720p", "480p", "360p", "audio"];
 
 export function qualityLabel(q: string): string {
   if (q === "best") return "Terbaik";
   if (q === "audio") return "Audio saja";
+  if (q === "2160p") return "4K (2160p)";
   return q;
 }
 

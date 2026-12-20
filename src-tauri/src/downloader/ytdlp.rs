@@ -53,11 +53,18 @@ impl Quality {
 
     /// Argumen pemilihan format. Kita mengutamakan H.264 + AAC di wadah MP4
     /// karena itu yang paling pasti bisa diputar oleh WebView (WKWebView di macOS).
+    ///
+    /// YouTube hanya menyediakan H.264 sampai 1080p; 1440p dan 4K hanya ada dalam VP9/AV1.
+    /// Karena itu, di atas 1080p kita ambil VP9 (didukung WebView macOS 11+ dan WebView2),
+    /// bukan AV1 yang hanya bisa diputar di Mac dengan chip M3 ke atas.
     fn format_args(self) -> Vec<String> {
         let sort = "vcodec:h264,res,acodec:aac".to_string();
         let video = |f: String| vec!["-f".into(), f, "-S".into(), sort.clone(), "--merge-output-format".into(), "mp4".into()];
         match self {
-            Quality::Best => video("bv*+ba/b".into()),
+            Quality::Best => video(format!("bv*[height>{H264_MAX}]{VP9}+ba/bv*+ba/b")),
+            Quality::Height(h) if h > H264_MAX => {
+                video(format!("bv*[height<={h}][height>{H264_MAX}]{VP9}+ba/bv*[height<={h}]+ba/b[height<={h}]/b"))
+            }
             Quality::Height(h) => video(format!("bv*[height<={h}]+ba/b[height<={h}]/b")),
             Quality::Audio => vec![
                 "-f".into(),
@@ -68,6 +75,15 @@ impl Quality {
             ],
         }
     }
+}
+
+/// Resolusi tertinggi yang biasanya tersedia dalam H.264 (YouTube).
+const H264_MAX: u32 = 1080;
+/// Filter format VP9 untuk resolusi di atas [`H264_MAX`].
+const VP9: &str = "[vcodec~='^vp0?9']";
+
+fn is_vp9(vcodec: &str) -> bool {
+    vcodec.starts_with("vp9") || vcodec.starts_with("vp09")
 }
 
 impl Serialize for Quality {
@@ -176,18 +192,27 @@ pub fn parse_entry(line: &str) -> Option<Entry> {
 /// Memilih tinggi video yang bisa diputar WebView dari daftar format (tinggi, vcodec).
 /// Diutamakan H.264; bila sumber tidak punya H.264 sama sekali, semua format video dipakai.
 pub fn playable_heights<'a>(formats: impl Iterator<Item = (Option<i64>, Option<&'a str>)>) -> Vec<u32> {
-    let video: Vec<(u32, bool)> = formats
+    let video: Vec<(u32, bool, bool)> = formats
         .filter_map(|(h, v)| {
             let h = h.filter(|h| *h >= 100)? as u32;
             let v = v.unwrap_or("none").to_ascii_lowercase();
             if v == "none" {
                 return None;
             }
-            Some((h, v.starts_with("avc") || v.starts_with("h264")))
+            Some((h, v.starts_with("avc") || v.starts_with("h264"), is_vp9(&v)))
         })
         .collect();
-    let any_h264 = video.iter().any(|(_, h264)| *h264);
-    let mut out: Vec<u32> = video.into_iter().filter(|(_, h264)| *h264 || !any_h264).map(|(h, _)| h).collect();
+    // H.264 bila ada; di atas resolusi H.264 tertinggi, VP9 juga dihitung (sama dengan
+    // pemilihan format saat mengunduh). Tanpa H.264 sama sekali, semua resolusi dipakai.
+    let max_h264 = video.iter().filter(|(_, h264, _)| *h264).map(|(h, ..)| *h).max();
+    let mut out: Vec<u32> = video
+        .into_iter()
+        .filter(|(h, h264, vp9)| match max_h264 {
+            None => true,
+            Some(max) => *h264 || (*vp9 && *h > max),
+        })
+        .map(|(h, ..)| h)
+        .collect();
     out.sort_unstable_by(|a, b| b.cmp(a));
     out.dedup();
     out
@@ -711,10 +736,26 @@ mod tests {
     fn parses_entry_heights() {
         let line = "TTKENTRY\tabc\tJudul\tYoutube\tNA\t60\tNA\t[null, 144, 360, 360, 720, 1080, 1440]\t[\"none\", \"avc1.4d400c\", \"avc1.4d401e\", \"vp9\", \"avc1.4d401f\", \"avc1.640028\", \"vp9\"]";
         let e = parse_entry(line).unwrap();
-        assert_eq!(e.heights, vec![1080, 720, 360, 144]);
+        assert_eq!(e.heights, vec![1440, 1080, 720, 360, 144]);
+        // 4K hanya AV1: tidak ditawarkan karena yang terunduh tetap 1080p.
+        let av1 = playable_heights(
+            [(Some(2160), Some("av01.0.12M.08")), (Some(2160), Some("vp09.00.50.08")), (Some(4320), Some("av01")), (Some(1080), Some("avc1.640028")), (Some(1080), Some("vp9"))].into_iter(),
+        );
+        assert_eq!(av1, vec![2160, 1080]);
         let only_vp9 = playable_heights([(Some(1440), Some("vp9")), (Some(720), Some("vp9"))].into_iter());
         assert_eq!(only_vp9, vec![1440, 720]);
         assert!(parse_entry("TTKENTRY\tabc\tJ\tYoutube\tNA\t1\tNA\tNA\tNA").unwrap().heights.is_empty());
+    }
+
+    #[test]
+    fn picks_vp9_above_1080p() {
+        let f = |q: Quality| q.format_args()[1].clone();
+        assert_eq!(f(Quality::Best), "bv*[height>1080][vcodec~='^vp0?9']+ba/bv*+ba/b");
+        assert_eq!(
+            f(Quality::Height(2160)),
+            "bv*[height<=2160][height>1080][vcodec~='^vp0?9']+ba/bv*[height<=2160]+ba/b[height<=2160]/b"
+        );
+        assert_eq!(f(Quality::Height(720)), "bv*[height<=720]+ba/b[height<=720]/b");
     }
 
     #[test]
