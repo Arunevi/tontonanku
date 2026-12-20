@@ -167,7 +167,12 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        // Mode DELETE (bukan WAL): WAL memetakan berkas `-shm` ke memori (mmap), dan di
+        // macOS akses ke pemetaan itu bisa memicu SIGBUS bila vnode-nya dicabut sistem.
+        // Aplikasi ini hanya punya satu koneksi, jadi WAL tidak memberi keuntungan.
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL; PRAGMA mmap_size = 0; PRAGMA foreign_keys = ON;",
+        )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             conn.execute_batch(sql)?;
@@ -470,6 +475,9 @@ mod tests {
     fn crud_and_filters() {
         let dir = std::env::temp_dir().join(format!("ttk-test-{}", uuid::Uuid::new_v4()));
         let db = Db::open(&dir.join("t.db")).unwrap();
+        let mode: String = db.with(|c| Ok(c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(mode, "delete");
+        assert!(!dir.join("t.db-shm").exists());
         db.upsert_video(&sample("a", "Belajar Rust", "Kanal A")).unwrap();
         db.upsert_video(&sample("b", "Masak Rendang", "Kanal B")).unwrap();
         db.set_favorite("b", true).unwrap();
