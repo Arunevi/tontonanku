@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { ArrowDownWideNarrow, ChevronRight, Download, FolderPlus, Heart, ListVideo, Play, Search, Tv, X } from "@lucide/svelte";
+  import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, ListVideo, Play, Search, Tv, X } from "@lucide/svelte";
   import { childrenOf, descendantIds, pathOf } from "../collections";
   import Modal from "../components/Modal.svelte";
   import { api } from "../api";
   import { formatDuration } from "../format";
   import { store } from "../store.svelte";
   import type { SortBy, Video } from "../types";
+  import { fade, fly } from "svelte/transition";
+  import { onDrop } from "../drag.svelte";
   import VideoCard from "../components/VideoCard.svelte";
   import CollectionPicker from "../components/CollectionPicker.svelte";
   import DeleteDialog from "../components/DeleteDialog.svelte";
@@ -23,6 +25,7 @@
     { value: "title", label: "Judul (A–Z)" },
     { value: "duration", label: "Durasi terpanjang" },
     { value: "recently_played", label: "Terakhir ditonton" },
+    { value: "manual", label: "Urutan saya" },
   ];
 
   $effect(() => {
@@ -36,6 +39,34 @@
       .catch((e) => store.error(e, "Gagal memuat galeri"))
       .finally(() => (loading = false));
   });
+
+  /** Urutan bisa diatur dengan drag di galeri, Favorit dan koleksi (tanpa pencarian/filter kanal). */
+  const reorderable = $derived(!store.filter.search && !store.filter.channel);
+
+  $effect(() =>
+    onDrop((dragged, target) => {
+      if (target.kind !== "video" || !reorderable) return;
+      const ids = videos.map((v) => v.id).filter((id) => id !== dragged.id);
+      let at = ids.indexOf(target.id);
+      if (at < 0) return;
+      if (target.after) at++;
+      ids.splice(at, 0, dragged.id);
+      const byId = new Map(videos.map((v) => [v.id, v]));
+      videos = ids.map((id) => byId.get(id)!).filter(Boolean);
+      const cid = store.filter.collectionId;
+      (cid != null ? api.reorderCollection(cid, ids) : api.reorderVideos(ids))
+        .then(() => {
+          if (store.filter.sort !== "manual") {
+            store.filter = { ...store.filter, sort: "manual" };
+            store.toast({ tone: "info", title: "Urutan disimpan", message: "Galeri kini diurutkan sesuai urutanmu." });
+          }
+        })
+        .catch((e) => {
+          store.error(e, "Urutan gagal disimpan");
+          store.bumpLibrary();
+        });
+    }),
+  );
 
   function onSearch(value: string) {
     searchText = value;
@@ -67,21 +98,61 @@
   const isDefaultView = $derived(
     !store.filter.search && !store.filter.channel && !store.filter.favoritesOnly && store.filter.collectionId == null,
   );
-  /** Galeri utama dan halaman koleksi (tanpa pencarian/filter lain) memakai sorotan besar di atas. */
-  const showsHero = $derived(
-    !store.filter.search && !store.filter.channel && !store.filter.favoritesOnly,
-  );
+  /** Galeri, Favorit dan halaman koleksi (tanpa pencarian/filter kanal) memakai slideshow besar di atas. */
+  const showsHero = $derived(!store.filter.search && !store.filter.channel);
   const isInProgress = (v: Video) => v.lastPosition > 5 && v.lastPosition < v.duration - 10;
-  /** Video yang sedang ditonton; bila tidak ada, video terbaru di galeri/koleksi ini. */
-  const hero = $derived.by(() => {
-    if (!showsHero || videos.length === 0) return undefined;
-    const resume = videos
-      .filter(isInProgress)
-      .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))[0];
-    if (resume) return { video: resume, resume: true };
-    const newest = videos.reduce((a, b) => (b.downloadedAt > a.downloadedAt ? b : a));
-    return { video: newest, resume: false };
+
+  type Slide = { video: Video; kind: "resume" | "new" | "recent" };
+  const slideLabels: Record<Slide["kind"], string> = {
+    resume: "Lanjutkan menonton",
+    new: "Baru ditambahkan",
+    recent: "Baru ditonton",
+  };
+  /** Slideshow: yang sedang ditonton, lalu yang terbaru, lalu yang baru ditonton (maks. 6). */
+  const slides = $derived.by(() => {
+    if (!showsHero || videos.length === 0) return [] as Slide[];
+    const out: Slide[] = [];
+    const seen = new Set<string>();
+    const add = (list: Video[], kind: Slide["kind"], max: number) => {
+      for (const v of list.slice(0, max)) {
+        if (out.length >= 6 || seen.has(v.id)) continue;
+        seen.add(v.id);
+        out.push({ video: v, kind });
+      }
+    };
+    const byPlayed = (a: Video, b: Video) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0);
+    add(videos.filter(isInProgress).sort(byPlayed), "resume", 3);
+    add([...videos].sort((a, b) => b.downloadedAt - a.downloadedAt), "new", 3);
+    add(videos.filter((v) => v.lastPlayedAt).sort(byPlayed), "recent", 6);
+    add([...videos].sort((a, b) => b.downloadedAt - a.downloadedAt), "new", 6);
+    return out;
   });
+  let slideIndex = $state(0);
+  let heroHover = $state(false);
+  const hero = $derived(slides.length ? slides[slideIndex % slides.length] : undefined);
+
+  // Kembali ke slide pertama saat daftarnya berganti (pindah koleksi, filter Favorit, dll.).
+  let slideKey = "";
+  $effect(() => {
+    const key = slides.map((x) => x.video.id).join(",");
+    if (key !== slideKey) {
+      slideKey = key;
+      slideIndex = 0;
+    }
+  });
+
+  // Ganti slide otomatis tiap 7 detik, berhenti sementara saat kursor di atasnya.
+  $effect(() => {
+    if (slides.length < 2 || heroHover) return;
+    const t = setInterval(() => (slideIndex = (slideIndex + 1) % slides.length), 7000);
+    return () => clearInterval(t);
+  });
+
+  function showSlide(delta: number) {
+    if (!slides.length) return;
+    slideIndex = (slideIndex + delta + slides.length) % slides.length;
+  }
+
   const heading = $derived(
     collection ? collection.name : store.filter.favoritesOnly ? "Favorit" : "Galeri",
   );
@@ -99,14 +170,30 @@
 
 {#if hero}
   {const hv = $derived(hero.video)}
-  {const thumb = $derived(api.fileSrc(hv.thumbnailPath))}
-  <section class="relative -mx-10 -mt-7 mb-10 h-[360px] overflow-hidden">
-    {#if thumb}
-      <img src={thumb} alt="" class="absolute inset-0 size-full scale-110 object-cover blur-[2px]" />
-    {/if}
+  {const resume = $derived(hero.kind === "resume")}
+  <section
+    class="group/hero relative -mx-10 -mt-7 mb-10 h-[380px] overflow-hidden"
+    onmouseenter={() => (heroHover = true)}
+    onmouseleave={() => (heroHover = false)}
+    aria-roledescription="carousel"
+    aria-label="Sorotan"
+  >
+    {#each slides as sl, i (sl.video.id)}
+      {const bg = $derived(api.fileSrc(sl.video.thumbnailPath))}
+      {#if bg}
+        <img
+          src={bg}
+          alt=""
+          draggable="false"
+          class="absolute inset-0 size-full scale-110 object-cover blur-[2px] transition-opacity duration-1000 {i === slideIndex % slides.length
+            ? 'opacity-100'
+            : 'opacity-0'}"
+        />
+      {/if}
+    {/each}
     <div class="absolute inset-0 bg-gradient-to-r from-bg via-bg/80 to-bg/10"></div>
     <div class="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/30"></div>
-    <div class="relative flex h-full max-w-2xl flex-col justify-end px-10 pb-10">
+    <div class="relative flex h-full max-w-2xl flex-col justify-end px-10 pb-12">
       {#if collection}
         <nav class="flex flex-wrap items-center gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent" aria-label="Lokasi koleksi">
           <button class="hover:underline" onclick={() => (store.route = "collections")}>Koleksi</button>
@@ -121,34 +208,38 @@
             ? ` · termasuk ${subCount} subkoleksi (buka lewat menu kiri)`
             : ""}
         </p>
-        <p class="mt-4 line-clamp-1 text-sm text-fg/90">
-          <span class="text-muted">{hero.resume ? "Lanjutkan:" : "Terbaru:"}</span> {hv.title}
-          {#if hero.resume}<span class="text-muted"> · sisa {formatDuration(hv.duration - hv.lastPosition)}</span>{/if}
-        </p>
+        {#key hv.id}
+          <p class="mt-4 line-clamp-1 text-sm text-fg/90" in:fade={{ duration: 400 }}>
+            <span class="text-muted">{slideLabels[hero.kind]}:</span> {hv.title}
+            {#if resume}<span class="text-muted"> · sisa {formatDuration(hv.duration - hv.lastPosition)}</span>{/if}
+          </p>
+        {/key}
       {:else}
-        <p class="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
-          {hero.resume ? "Lanjutkan menonton" : "Baru ditambahkan"}
-        </p>
-        <h1 class="mt-3 line-clamp-2 font-display text-4xl font-bold leading-tight tracking-tight text-fg">{hv.title}</h1>
-        <p class="mt-2 text-sm text-muted">
-          {hv.channel} · {hero.resume ? `sisa ${formatDuration(hv.duration - hv.lastPosition)}` : formatDuration(hv.duration)}
-        </p>
+        {#key hv.id}
+          <div in:fly={{ y: 10, duration: 450 }}>
+            <p class="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+              {store.filter.favoritesOnly ? `Favorit · ${slideLabels[hero.kind]}` : slideLabels[hero.kind]}
+            </p>
+            <h1 class="mt-3 line-clamp-2 font-display text-4xl font-bold leading-tight tracking-tight text-fg">{hv.title}</h1>
+            <p class="mt-2 text-sm text-muted">
+              {hv.channel} · {resume ? `sisa ${formatDuration(hv.duration - hv.lastPosition)}` : formatDuration(hv.duration)}
+            </p>
+          </div>
+        {/key}
       {/if}
-      {#if hero.resume}
+      {#if resume}
         <div class="mt-4 h-1 w-72 overflow-hidden rounded-full bg-fg/15">
           <div class="h-full rounded-full bg-accent" style="width: {(hv.lastPosition / hv.duration) * 100}%"></div>
         </div>
       {/if}
       <div class="mt-6 flex gap-3">
-        <button class="btn-primary h-11 px-6" onclick={() => store.play(hv, videos)}>
-          <Play class="size-4 fill-current" /> {hero.resume ? "Lanjutkan" : "Putar"}
+        <button class="btn-primary h-11 px-6" onclick={() => store.play(hv, videos, { resume })}>
+          <Play class="size-4 fill-current" /> {resume ? "Lanjutkan" : "Putar"}
         </button>
         {#if collection}
-          {#if hero.video !== videos[0] || hero.resume}
-            <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.play(videos[0], videos)}>
-              <ListVideo class="size-4" /> Putar dari awal
-            </button>
-          {/if}
+          <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.play(videos[0], videos)}>
+            <ListVideo class="size-4" /> Putar semua
+          </button>
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
             <FolderPlus class="size-4" /> Subkoleksi
           </button>
@@ -160,6 +251,33 @@
         {/if}
       </div>
     </div>
+
+    {#if slides.length > 1}
+      <button
+        class="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-black/40 text-white opacity-0 backdrop-blur transition-opacity hover:bg-black/60 group-hover/hero:opacity-100"
+        onclick={() => showSlide(-1)}
+        aria-label="Sorotan sebelumnya"
+      >
+        <ChevronLeft class="size-5" />
+      </button>
+      <button
+        class="absolute right-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-black/40 text-white opacity-0 backdrop-blur transition-opacity hover:bg-black/60 group-hover/hero:opacity-100"
+        onclick={() => showSlide(1)}
+        aria-label="Sorotan berikutnya"
+      >
+        <ChevronRight class="size-5" />
+      </button>
+      <div class="absolute bottom-5 right-10 flex items-center gap-1.5">
+        {#each slides as sl, i (sl.video.id)}
+          <button
+            class="h-1.5 rounded-full transition-all duration-300 {i === slideIndex % slides.length ? 'w-6 bg-accent' : 'w-1.5 bg-fg/30 hover:bg-fg/50'}"
+            onclick={() => (slideIndex = i)}
+            aria-label="Sorotan {i + 1}: {sl.video.title}"
+            aria-current={i === slideIndex % slides.length}
+          ></button>
+        {/each}
+      </div>
+    {/if}
   </section>
 {/if}
 
@@ -232,7 +350,10 @@
       <Tv class="size-3.5" />{ch}
     </button>
   {/each}
-  <label class="relative ml-auto flex items-center">
+  {#if reorderable && videos.length > 1}
+    <span class="ml-auto hidden text-[11px] text-muted/80 lg:inline">Seret video untuk mengubah urutan atau memasukkannya ke koleksi di menu kiri</span>
+  {/if}
+  <label class="relative {reorderable && videos.length > 1 ? 'ml-2' : 'ml-auto'} flex items-center">
     <ArrowDownWideNarrow class="pointer-events-none absolute left-3 size-3.5 text-muted" />
     <select
       class="h-8 appearance-none rounded-full border border-line bg-surface pl-8 pr-4 text-xs font-medium text-fg outline-none"
@@ -286,6 +407,7 @@
         oncollect={() => (collecting = v)}
         ondelete={() => (deleting = v)}
         oninspect={() => (store.inspecting = v)}
+        {reorderable}
       />
     {/each}
   </div>

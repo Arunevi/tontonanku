@@ -77,6 +77,8 @@ pub fn run() {
             commands::rename_collection,
             commands::delete_collection,
             commands::set_in_collection,
+            commands::reorder_videos,
+            commands::reorder_collection,
             commands::get_settings,
             commands::update_settings,
             commands::tool_info,

@@ -11,9 +11,8 @@
     Maximize2,
     Minimize,
     Music,
-    PanelBottomClose,
-    PanelBottomOpen,
     PanelLeftClose,
+    Repeat,
     Pause,
     PictureInPicture2,
     Play,
@@ -34,22 +33,26 @@
 
   // Komponen ini di-mount ulang setiap video berganti (lihat {#key} di App.svelte),
   // tapi TIDAK di-unmount saat pengguna kembali ke galeri: pemutar hanya diperkecil
-  // ("mini") supaya video/musik tetap berputar dan hanya ada satu elemen <video>.
+  // ke menu kiri supaya video/musik tetap berputar dan hanya ada satu elemen <video>.
   const session = store.player!;
   const video = session.video;
   const queue = session.queue;
-  const nextVideo = (() => {
-    const i = queue.findIndex((v) => v.id === video.id);
-    return i >= 0 && i < queue.length - 1 ? queue[i + 1] : null;
-  })();
+  let library = $state<Video[]>([]);
+  /** Antrean dari galeri; bila hanya berisi video ini, pakai semua video terbaru. */
+  const watchList = $derived(queue.length > 1 ? queue : library);
+  /** Video berikutnya; dengan "ulangi semua", setelah yang terakhir kembali ke yang pertama. */
+  const nextVideo = $derived.by(() => {
+    const i = watchList.findIndex((v) => v.id === video.id);
+    if (i >= 0 && i < watchList.length - 1) return watchList[i + 1];
+    if (store.repeatAll && watchList.length > 1) return watchList[0];
+    return null;
+  });
+  const autoplay = $derived(store.settings?.autoplayNext ?? true);
 
   const mode = $derived(store.player?.mode ?? "watch");
-  /** Kartu kecil di kanan bawah. */
-  const mini = $derived(mode === "mini");
-  /** Disimpan di menu kiri. */
+  /** Diperkecil ke menu kiri: kontrol ringkas, keyboard untuk halaman lain. */
   const docked = $derived(mode === "dock");
-  /** Tampilan kecil (mini atau di menu kiri): kontrol ringkas, keyboard untuk halaman lain. */
-  const compact = $derived(mini || docked);
+  const compact = $derived(docked);
   /** Halaman tonton seperti YouTube. */
   const watch = $derived(mode === "watch");
 
@@ -65,7 +68,10 @@
   let subtitleLang = $state<string | null>(localStorage.getItem("ttk.subs") || null);
   let menu = $state<"subs" | "quality" | null>(null);
   let flash = $state<{ icon: "play" | "pause" | "fwd" | "back" | "vol"; text?: string } | null>(null);
+  /** Video panjang dilanjutkan otomatis; tawarkan "mulai dari awal". */
   let resumeNotice = $state<number | null>(null);
+  /** Video pendek (di bawah 10 menit) diputar dari awal; tawarkan "lanjutkan". */
+  let resumeOffer = $state<number | null>(null);
   let countdown = $state<number | null>(null);
   let loadError = $state<string | null>(null);
   let inPip = $state(false);
@@ -157,6 +163,9 @@
     api.savePosition(video.id, pos).catch(() => {});
   }
 
+  /** Batas video pendek: 10 menit. */
+  const SHORT_VIDEO = 600;
+
   function onLoaded() {
     if (!el) return;
     loadError = null;
@@ -170,9 +179,15 @@
     } else if (firstLoad) {
       const pos = video.lastPosition;
       if (pos > 5 && pos < duration - 10) {
-        el.currentTime = pos;
-        resumeNotice = pos;
-        setTimeout(() => (resumeNotice = null), 6000);
+        // Di bawah 10 menit diputar ulang dari awal, kecuali tombol "Lanjutkan" yang ditekan.
+        if (duration < SHORT_VIDEO && !session.resume) {
+          resumeOffer = pos;
+          setTimeout(() => (resumeOffer = null), 8000);
+        } else {
+          el.currentTime = pos;
+          resumeNotice = pos;
+          setTimeout(() => (resumeNotice = null), 8000);
+        }
       }
       el.play().catch(() => {});
     }
@@ -360,17 +375,9 @@
     }
   }
 
+  /** PiP bawaan Mac/Windows hanya mengeluarkan video dari aplikasi; tampilan aplikasi tidak berubah. */
   function onPipChange(active: boolean) {
-    if (active === inPip) return;
     inPip = active;
-    if (active) {
-      // Video pindah ke jendela PiP: pemutar di aplikasi diperkecil supaya menu lain bisa dibuka.
-      if (!compact) store.minimizePlayer();
-    } else if (el && !el.paused) {
-      // Tombol "kembali ke aplikasi" di jendela PiP: tampilkan lagi pemutar penuh.
-      store.expandPlayer();
-    }
-    // Jendela PiP ditutup (video dijeda): tetap di pemutar mini, bisa dilanjutkan atau ditutup.
   }
 
   // ---------- Navigasi ----------
@@ -390,14 +397,10 @@
     else close();
   }
 
+  /** Perkecil ke menu kiri bagian bawah; tetap berputar. */
   function minimize() {
     menu = null;
     store.minimizePlayer();
-  }
-
-  function dock() {
-    menu = null;
-    store.dockPlayer();
   }
 
   function close() {
@@ -410,14 +413,20 @@
     if (!nextVideo) return;
     clearInterval(countdownTimer);
     savePosition();
-    store.player = { video: nextVideo, queue, mode: store.player?.mode ?? "watch" };
+    store.player = { video: nextVideo, queue: watchList, mode: store.player?.mode ?? "watch" };
   }
 
   function onEnded() {
     // Tandai selesai supaya tidak "lanjut" dari ujung video.
     lastSaved = -10;
     savePosition(0);
-    if (nextVideo && (store.settings?.autoplayNext ?? true)) {
+    if (store.repeatAll && watchList.length <= 1 && el) {
+      // Ulangi semua dengan satu video: putar lagi dari awal.
+      el.currentTime = 0;
+      el.play().catch(() => {});
+      return;
+    }
+    if (nextVideo && autoplay) {
       countdown = 5;
       countdownTimer = setInterval(() => {
         countdown = (countdown ?? 1) - 1;
@@ -636,9 +645,6 @@
 
   // ---------- Halaman tonton: daftar video lain ----------
 
-  let library = $state<Video[]>([]);
-  /** Antrean dari galeri; bila hanya berisi video ini, pakai semua video terbaru. */
-  const watchList = $derived(queue.length > 1 ? queue : library);
   const others = $derived(watchList.filter((v) => v.id !== video.id));
   let showDescription = $state(false);
   /** Tanggal unggah dari yt-dlp (YYYYMMDD) dalam bahasa Indonesia. */
@@ -702,9 +708,7 @@
 <div
   class={watch
     ? "fixed inset-y-0 left-60 right-0 z-30 overflow-y-auto bg-bg text-fg"
-    : mini
-      ? "fixed bottom-5 right-5 z-40 w-[380px] overflow-hidden rounded-2xl bg-black text-white shadow-2xl ring-1 ring-white/10"
-      : docked
+    : docked
         ? "fixed z-40 overflow-hidden rounded-xl bg-black text-white shadow-xl ring-1 ring-white/10"
         : "fixed inset-0 z-50 bg-black text-white"}
   style={docked ? (dockRect ? `left:${dockRect.left}px;top:${dockRect.top}px;width:${dockRect.width}px` : "visibility:hidden") : undefined}
@@ -720,17 +724,12 @@
     <div class={watch ? "min-w-0" : "contents"}>
       {#if watch}
         <div class="mb-4 flex items-center gap-2">
-          <button class="btn-soft h-9" onclick={back} title={paused ? "Kembali" : "Kembali (tetap diputar di pojok)"}>
+          <button class="btn-soft h-9" onclick={back} title={paused ? "Kembali" : "Kembali (tetap diputar di menu kiri)"}>
             <ArrowLeft class="size-4" /> Kembali
           </button>
-          <div class="ml-auto flex gap-2">
-            <button class="btn-soft h-9" onclick={minimize} title="Perkecil ke pojok kanan bawah, tetap diputar">
-              <PanelBottomClose class="size-4" /> Perkecil
-            </button>
-            <button class="btn-soft h-9" onclick={dock} title="Simpan di menu kiri, tetap diputar">
-              <PanelLeftClose class="size-4" /> Simpan di menu
-            </button>
-          </div>
+          <button class="btn-soft ml-auto h-9" onclick={minimize} title="Perkecil ke menu kiri, tetap diputar">
+            <PanelLeftClose class="size-4" /> Perkecil ke menu
+          </button>
         </div>
       {/if}
       <div
@@ -800,14 +799,6 @@
           title="Buka halaman tonton"
         >
           <Maximize2 class="size-4" />
-        </button>
-        <button
-          class="icon-btn absolute left-11 top-2 size-8 bg-black/50 text-white hover:bg-black/70 hover:text-white"
-          onclick={() => (docked ? minimize() : dock())}
-          aria-label={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
-          title={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
-        >
-          {#if docked}<PanelBottomOpen class="size-4" />{:else}<PanelLeftClose class="size-4" />{/if}
         </button>
         <button class="icon-btn absolute right-2 top-2 size-8 bg-black/50 text-white hover:bg-black/70 hover:text-white" onclick={close} aria-label="Tutup pemutar" title="Tutup">
           <X class="size-4" />
@@ -913,6 +904,19 @@
       </div>
     {/if}
 
+    {#if resumeOffer != null}
+      <div class="absolute {watch ? 'left-4 top-4' : 'left-8 top-32'} flex items-center gap-3 rounded-2xl bg-black/70 px-4 py-3 text-sm backdrop-blur" transition:fly={{ x: -12, duration: 250 }}>
+        Diputar dari awal
+        <button
+          class="font-semibold text-accent hover:underline"
+          onclick={() => {
+            if (el && resumeOffer != null) el.currentTime = resumeOffer;
+            resumeOffer = null;
+          }}>Lanjutkan dari {formatDuration(resumeOffer)}</button
+        >
+      </div>
+    {/if}
+
     {#if countdown != null && nextVideo}
       {const nextThumb = $derived(api.fileSrc(nextVideo.thumbnailPath))}
       <div class="absolute {watch ? 'bottom-24 right-4 w-64' : 'bottom-32 right-8 w-80'} overflow-hidden rounded-2xl bg-black/80 ring-1 ring-white/10 backdrop-blur" transition:fly={{ y: 12, duration: 250 }}>
@@ -1001,6 +1005,30 @@
         <span class="ml-2 text-sm tabular-nums text-white/80">{formatDuration(current)} / {formatDuration(duration)}</span>
 
         <div class="ml-auto flex items-center gap-1">
+          <!-- Putar berikutnya otomatis -->
+          <button
+            class="flex h-10 items-center gap-2 rounded-full px-3 text-xs font-semibold hover:bg-white/10 {autoplay ? 'text-white' : 'text-white/60'}"
+            onclick={() => store.saveSettings({ autoplayNext: !autoplay })}
+            role="switch"
+            aria-checked={autoplay}
+            aria-label="Putar berikutnya otomatis"
+            title={autoplay ? "Putar berikutnya otomatis: nyala" : "Putar berikutnya otomatis: mati"}
+          >
+            <span class="relative h-4 w-7 rounded-full transition-colors {autoplay ? 'bg-accent' : 'bg-white/25'}">
+              <span class="absolute top-0.5 size-3 rounded-full bg-white transition-all {autoplay ? 'left-3.5' : 'left-0.5'}"></span>
+            </span>
+            Otomatis
+          </button>
+          <!-- Ulangi semua -->
+          <button
+            class="icon-btn size-10 hover:bg-white/10 {store.repeatAll ? 'text-accent hover:text-accent' : 'text-white/80 hover:text-white'}"
+            onclick={() => store.setRepeatAll(!store.repeatAll)}
+            aria-pressed={store.repeatAll}
+            aria-label="Ulangi semua"
+            title={store.repeatAll ? "Ulangi semua: nyala" : "Ulangi semua: mati"}
+          >
+            <Repeat class="size-5" />
+          </button>
           <!-- Subtitle -->
           <div class="relative">
             <button
@@ -1113,10 +1141,7 @@
               <PictureInPicture2 class="size-5" />
             </button>
           {/if}
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Perkecil ke pojok kanan bawah" title="Perkecil ke pojok kanan bawah, tetap diputar">
-            <PanelBottomClose class="size-5" />
-          </button>
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={dock} aria-label="Simpan di menu kiri" title="Simpan di menu kiri, tetap diputar">
+          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Perkecil ke menu kiri" title="Perkecil ke menu kiri, tetap diputar">
             <PanelLeftClose class="size-5" />
           </button>
           <button
@@ -1161,14 +1186,6 @@
         </button>
       {/if}
       {#if audioOnly}
-        <button
-          class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white/80 hover:bg-white/10 hover:text-white"
-          onclick={() => (docked ? minimize() : dock())}
-          aria-label={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
-          title={docked ? "Lepas ke pojok kanan bawah" : "Simpan di menu kiri"}
-        >
-          {#if docked}<PanelBottomOpen class="size-4" />{:else}<PanelLeftClose class="size-4" />{/if}
-        </button>
         <button class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={close} aria-label="Tutup pemutar">
           <X class="size-4" />
         </button>

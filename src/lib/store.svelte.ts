@@ -7,10 +7,9 @@ import type { Collection, DownloadJob, Settings, SortBy, SubtitleJob, ToolsProgr
 /**
  * - `watch`: halaman tonton (video + daftar video lain), menu kiri tetap terlihat.
  * - `full`: layar penuh.
- * - `mini`: kartu kecil di kanan bawah, tetap berputar.
- * - `dock`: disimpan di menu kiri bagian bawah.
+ * - `dock`: diperkecil ke menu kiri bagian bawah, tetap berputar.
  */
-export type PlayerMode = "watch" | "full" | "mini" | "dock";
+export type PlayerMode = "watch" | "full" | "dock";
 
 export type Route = "gallery" | "downloads" | "collections" | "settings";
 
@@ -51,7 +50,10 @@ class AppStore {
    * Video yang sedang diputar, beserta antrean "berikutnya". `mode` "mini" berarti
    * pemutar diperkecil di pojok dan tetap berputar sementara pengguna membuka menu lain.
    */
-  player = $state<{ video: Video; queue: Video[]; mode: PlayerMode } | null>(null);
+  /** `resume`: tombol "Lanjutkan" ditekan, jadi video pendek pun dilanjutkan dari posisi terakhir. */
+  player = $state<{ video: Video; queue: Video[]; mode: PlayerMode; resume?: boolean } | null>(null);
+  /** Ulangi semua: setelah video terakhir di daftar, kembali ke video pertama. */
+  repeatAll = $state(localStorage.getItem("ttk.repeatAll") === "1");
   /** Tinggi pemutar yang disimpan di menu kiri, supaya ruangnya di menu pas. */
   dockHeight = $state(0);
   /** Video yang detail berkasnya sedang ditampilkan. */
@@ -252,21 +254,16 @@ class AppStore {
     }
   }
 
-  play(video: Video, queue: Video[] = []) {
+  play(video: Video, queue: Video[] = [], opts: { resume?: boolean } = {}) {
     if (this.player && this.player.video.id === video.id) {
       this.player.mode = "watch";
       return;
     }
-    this.player = { video, queue, mode: "watch" };
+    this.player = { video, queue, mode: "watch", resume: opts.resume };
   }
 
-  /** Perkecil pemutar ke kanan bawah; video/musik tetap berputar. */
+  /** Perkecil pemutar ke menu kiri bagian bawah; video/musik tetap berputar. */
   minimizePlayer() {
-    if (this.player) this.player.mode = "mini";
-  }
-
-  /** Simpan pemutar di menu kiri supaya tidak menutupi halaman. */
-  dockPlayer() {
     if (this.player) this.player.mode = "dock";
   }
 
@@ -277,7 +274,12 @@ class AppStore {
 
   /** Dipanggil saat pindah menu: halaman tonton diperkecil supaya halaman tujuan terlihat. */
   leaveWatch() {
-    if (this.player && (this.player.mode === "watch" || this.player.mode === "full")) this.player.mode = "mini";
+    if (this.player && (this.player.mode === "watch" || this.player.mode === "full")) this.player.mode = "dock";
+  }
+
+  setRepeatAll(on: boolean) {
+    this.repeatAll = on;
+    localStorage.setItem("ttk.repeatAll", on ? "1" : "0");
   }
 
   stopPlayer() {

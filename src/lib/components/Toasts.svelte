@@ -14,12 +14,7 @@
   }
 </script>
 
-<!-- Naik sedikit saat pemutar mini tampil di pojok kanan bawah. -->
-<div
-  class="pointer-events-none fixed right-6 z-[100] flex w-[360px] flex-col gap-3 transition-[bottom] duration-300 {store.player?.mode === 'mini'
-    ? 'bottom-[300px]'
-    : 'bottom-6'}"
->
+<div class="pointer-events-none fixed bottom-6 right-6 z-[100] flex w-[360px] flex-col gap-3">
   {#each store.toasts as t (t.id)}
     <div
       class="pointer-events-auto flex gap-3 rounded-2xl border border-line bg-elevated/95 p-4 shadow-card backdrop-blur-xl"

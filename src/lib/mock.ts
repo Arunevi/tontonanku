@@ -50,6 +50,9 @@ const seed: Array<[string, string, number, number, number]> = [
   ["Podcast: Hidup Minimalis di Kota Besar", "Obrolan Pagi", 4210, 0, 40],
 ];
 
+/** Urutan manual hasil drag (mock). */
+const manualOrder = new Map<string, number>();
+
 let videos: Video[] = seed.map(([title, channel, duration, height, ago], i) => ({
   id: `mock${i}`,
   sourceUrl: `https://www.youtube.com/watch?v=mock${i}`,
@@ -256,6 +259,7 @@ export function createMockBackend(): Backend {
         title: (a: Video, b: Video) => a.title.localeCompare(b.title, "id"),
         duration: (a: Video, b: Video) => b.duration - a.duration,
         recently_played: (a: Video, b: Video) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0),
+        manual: (a: Video, b: Video) => (manualOrder.get(a.id) ?? -1) - (manualOrder.get(b.id) ?? -1),
       };
       return list.sort(sorters[q.sort ?? "newest"]).map((v) => ({ ...v }));
     },
@@ -385,6 +389,15 @@ export function createMockBackend(): Backend {
       collections.forEach((c) => c.parentId === id && (c.parentId = gone?.parentId ?? null));
       collections = collections.filter((c) => c.id !== id);
       videos.forEach((v) => (v.collectionIds = v.collectionIds.filter((x) => x !== id)));
+    },
+    async reorderVideos(ids) {
+      const all = [...videos].sort((a, b) => (manualOrder.get(a.id) ?? -1) - (manualOrder.get(b.id) ?? -1)).map((v) => v.id);
+      const wanted = new Set(ids);
+      let i = 0;
+      all.map((id) => (wanted.has(id) ? ids[i++] : id)).forEach((id, n) => manualOrder.set(id, n));
+    },
+    async reorderCollection(_cid, ids) {
+      await this.reorderVideos(ids);
     },
     async setInCollection(cid, vid, present) {
       const v = videos.find((x) => x.id === vid);

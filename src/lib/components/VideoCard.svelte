@@ -3,6 +3,7 @@
   import { api } from "../api";
   import { formatBytes, formatDuration, formatRelative, resolutionLabel } from "../format";
   import type { Video } from "../types";
+  import { beginDrag, drag } from "../drag.svelte";
 
   let {
     video,
@@ -11,6 +12,7 @@
     oncollect,
     ondelete,
     oninspect,
+    reorderable = false,
   }: {
     video: Video;
     onplay: () => void;
@@ -18,7 +20,15 @@
     oncollect: () => void;
     ondelete: () => void;
     oninspect: () => void;
+    /** Boleh dijadikan sasaran untuk mengatur urutan dengan drag. */
+    reorderable?: boolean;
   } = $props();
+
+  /** Sisi tempat video yang diseret akan diletakkan (garis penanda). */
+  const dropSide = $derived(
+    drag.target?.kind === "video" && drag.target.id === video.id ? (drag.target.after ? "after" : "before") : null,
+  );
+  const beingDragged = $derived(drag.video?.id === video.id);
 
   let hovering = $state(false);
   let previewing = $state(false);
@@ -55,8 +65,11 @@
 </script>
 
 <div
-  class="group relative"
+  class="group relative select-none transition-opacity {beingDragged ? 'opacity-40' : ''}"
   role="listitem"
+  data-drop-video={reorderable ? video.id : undefined}
+  onpointerdown={(e) => beginDrag(e, video)}
+  ondragstart={(e) => e.preventDefault()}
   onmouseenter={enter}
   onmouseleave={() => {
     leave();
@@ -66,7 +79,7 @@
   <button
     class="relative block aspect-video w-full overflow-hidden rounded-2xl bg-sunken ring-1 ring-line transition-all duration-500 ease-out-soft
       group-hover:-translate-y-1 group-hover:shadow-card group-hover:ring-accent/40"
-    onclick={onplay}
+    onclick={() => !drag.justDropped && onplay()}
     aria-label="Putar {video.title}"
   >
     {#if thumb}
@@ -74,6 +87,7 @@
         src={thumb}
         alt=""
         loading="lazy"
+        draggable="false"
         class="absolute inset-0 size-full object-cover transition-transform duration-700 ease-out-soft group-hover:scale-105"
       />
     {:else}
@@ -176,4 +190,9 @@
       {/if}
     </div>
   </div>
+  {#if dropSide}
+    <div
+      class="pointer-events-none absolute -top-1 bottom-0 w-1 rounded-full bg-accent shadow-[0_0_12px_var(--accent)] {dropSide === 'before' ? '-left-3.5' : '-right-3.5'}"
+    ></div>
+  {/if}
 </div>
