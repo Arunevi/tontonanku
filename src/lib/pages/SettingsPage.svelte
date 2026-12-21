@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, LoaderCircle, Moon, RefreshCw, Sun } from "@lucide/svelte";
+  import { CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, Laptop, LoaderCircle, Monitor, Moon, RefreshCw, Sun, Wifi, WifiOff } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { api, isTauri } from "../api";
   import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
@@ -23,6 +23,19 @@
   $effect(() => {
     if (store.tools?.ready && !store.tools.installing) api.toolInfo().then((t) => (tools = t)).catch(() => {});
   });
+
+  async function setLan(on: boolean) {
+    await store.saveSettings({ lanEnabled: on });
+    await store.refreshLan();
+    if (on && !store.lanRunning) {
+      store.toast({ tone: "error", title: "Jaringan lokal gagal dinyalakan", message: "Port 47390/47391 mungkin dipakai aplikasi lain. Tutup aplikasi itu lalu coba lagi." }, 9000);
+    }
+  }
+
+  function saveName(name: string) {
+    const n = name.trim();
+    if (n && n !== s.deviceName) store.saveSettings({ deviceName: n });
+  }
 
   async function pickFolder() {
     try {
@@ -105,6 +118,48 @@
         </button>
       </div>
     </div>
+  </section>
+
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Jaringan lokal</h2>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Berbagi di jaringan lokal", "Nonton bareng dan kirim video ke perangkat lain yang memakai TontonanKu di Wi-Fi atau jaringan yang sama.")}
+      <div class="flex gap-2">
+        <button class={s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => setLan(true)} disabled={!isTauri}>
+          <Wifi class="size-4" /> Nyala
+        </button>
+        <button class={!s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => setLan(false)}>
+          <WifiOff class="size-4" /> Mati
+        </button>
+      </div>
+    </div>
+    <div class="flex items-center gap-6 px-6 py-5">
+      {@render row("Nama perangkat", "Nama yang terlihat di perangkat lain.")}
+      <input class="input h-10 w-64" value={s.deviceName} maxlength="40" onchange={(e) => saveName(e.currentTarget.value)} aria-label="Nama perangkat" />
+    </div>
+    {#if s.lanEnabled}
+      <div class="px-6 py-5">
+        <p class="text-sm font-semibold">Perangkat terlihat</p>
+        {#if store.peers.length}
+          <div class="mt-3 flex flex-col gap-2">
+            {#each store.peers as p (p.id)}
+              <div class="flex items-center gap-3 rounded-xl bg-sunken px-3 py-2.5 text-sm">
+                {#if p.os === "macos"}<Laptop class="size-4 text-muted" />{:else}<Monitor class="size-4 text-muted" />{/if}
+                <span class="min-w-0 flex-1 truncate">{p.name}</span>
+                <span class="font-mono text-xs text-muted">{p.ip}</span>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <p class="mt-2 flex items-center gap-2 text-[13px] text-muted"><LoaderCircle class="size-4 animate-spin" /> Mencari perangkat lain…</p>
+        {/if}
+        <p class="mt-4 text-xs leading-relaxed text-muted">
+          Saat pertama dinyalakan, Windows bisa menanyakan izin firewall: pilih Izinkan untuk jaringan pribadi. Di Mac, izinkan TontonanKu
+          mencari perangkat di jaringan lokal bila diminta, dan bila firewall Mac menyala, izinkan koneksi masuk. Video hanya bisa diambil
+          perangkat lain lewat kiriman yang kamu buat atau nonton bareng yang kamu mulai.
+        </p>
+      </div>
+    {/if}
   </section>
 
   <section class="card divide-y divide-line">

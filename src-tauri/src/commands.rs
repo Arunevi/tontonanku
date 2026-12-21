@@ -269,8 +269,10 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, settings: Set
     }
     std::fs::create_dir_all(&dir)?;
     library::allow_dir(&app, &dir);
+    s.device_name = crate::lan::clean_device_name(&s.device_name);
     state.db.save_settings(&s)?;
     state.set_settings(s.clone());
+    crate::lan::apply(&app, s.lan_enabled, &s.device_name);
     // Jumlah unduhan paralel mungkin bertambah.
     downloader::pump(&app);
     Ok(s)
@@ -352,6 +354,159 @@ pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
 #[tauri::command]
 pub fn open_release_page() -> AppResult<()> {
     crate::updater::open_release_page()
+}
+
+// ---------- Ganti nama, impor, penyimpanan ----------
+
+#[tauri::command]
+pub fn rename_video(app: AppHandle, id: String, title: String, rename_files: bool) -> AppResult<Video> {
+    crate::manage::rename_video(&app, &id, &title, rename_files)
+}
+
+#[tauri::command]
+pub async fn import_files(app: AppHandle, paths: Vec<String>, copy: bool) -> AppResult<crate::manage::ImportResult> {
+    crate::manage::import_files(&app, paths, copy).await
+}
+
+#[tauri::command]
+pub async fn storage_overview(app: AppHandle) -> AppResult<crate::manage::StorageOverview> {
+    tauri::async_runtime::spawn_blocking(move || crate::manage::storage_overview(&app))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn delete_orphan_files(app: AppHandle, paths: Vec<String>) -> AppResult<i64> {
+    crate::manage::delete_orphans(&app, paths)
+}
+
+// ---------- Langganan ----------
+
+#[tauri::command]
+pub fn list_subscriptions(state: State<'_, AppState>) -> AppResult<Vec<crate::db::Subscription>> {
+    state.db.list_subscriptions()
+}
+
+#[tauri::command]
+pub async fn add_subscription(
+    app: AppHandle,
+    url: String,
+    quality: String,
+    auto_download: bool,
+    backfill: Option<usize>,
+) -> AppResult<crate::db::Subscription> {
+    crate::subscriptions::add(&app, &url, &quality, auto_download, backfill.unwrap_or(0).min(20)).await
+}
+
+#[tauri::command]
+pub fn update_subscription(app: AppHandle, state: State<'_, AppState>, id: i64, quality: String, auto_download: bool) -> AppResult<()> {
+    state.db.update_subscription(id, &Quality::parse(&quality).label(), auto_download)?;
+    let _ = app.emit(crate::subscriptions::EVENT_SUBSCRIPTIONS, ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_subscription(app: AppHandle, state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    state.db.delete_subscription(id)?;
+    let _ = app.emit(crate::subscriptions::EVENT_SUBSCRIPTIONS, ());
+    Ok(())
+}
+
+/// Periksa satu langganan (`id`) atau semuanya. Mengembalikan jumlah video baru.
+#[tauri::command]
+pub async fn check_subscriptions(app: AppHandle, id: Option<i64>) -> AppResult<usize> {
+    match id {
+        Some(id) => crate::subscriptions::check_one(&app, id).await,
+        None => crate::subscriptions::check_all(&app).await,
+    }
+}
+
+#[tauri::command]
+pub fn subscription_items(app: AppHandle, id: i64) -> AppResult<Vec<crate::db::SubscriptionItem>> {
+    crate::subscriptions::items(&app, id)
+}
+
+#[tauri::command]
+pub fn download_subscription_item(app: AppHandle, id: i64, video_id: String) -> AppResult<()> {
+    crate::subscriptions::download_item(&app, id, &video_id)
+}
+
+#[tauri::command]
+pub fn skip_subscription_item(app: AppHandle, id: i64, video_id: String) -> AppResult<()> {
+    crate::subscriptions::skip_item(&app, id, &video_id)
+}
+
+// ---------- Jaringan lokal ----------
+
+#[tauri::command]
+pub fn lan_status() -> crate::lan::LanStatus {
+    crate::lan::status()
+}
+
+#[tauri::command]
+pub async fn lan_share(app: AppHandle, peer_id: String, video_id: String) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::lan::share(&app, &peer_id, &video_id))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn lan_accept_offer(app: AppHandle, offer_id: String) -> AppResult<()> {
+    crate::lan::accept_offer(&app, &offer_id)
+}
+
+#[tauri::command]
+pub fn lan_decline_offer(offer_id: String) {
+    crate::lan::decline_offer(&offer_id)
+}
+
+#[tauri::command]
+pub async fn party_start(
+    app: AppHandle,
+    video_id: String,
+    peer_ids: Vec<String>,
+    position: f64,
+    paused: bool,
+) -> AppResult<crate::lan::HostInfo> {
+    tauri::async_runtime::spawn_blocking(move || crate::lan::host_start(&app, &video_id, &peer_ids, position, paused))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn party_update(app: AppHandle, video_id: String, position: f64, paused: bool, rate: f64) -> AppResult<()> {
+    crate::lan::host_update(&app, &video_id, position, paused, rate)
+}
+
+#[tauri::command]
+pub fn party_end() {
+    crate::lan::host_end()
+}
+
+#[tauri::command]
+pub async fn party_join(party_id: String) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::lan::join(&party_id))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn party_poll(app: AppHandle) -> AppResult<Option<crate::lan::PartyState>> {
+    tauri::async_runtime::spawn_blocking(move || crate::lan::poll(&app))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn party_control(action: String, position: f64) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::lan::control(&action, position))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn party_leave() {
+    let _ = tauri::async_runtime::spawn_blocking(crate::lan::leave).await;
 }
 
 /// Helper kecil agar bisa mengambil state dari AppHandle tanpa lifetime rumit.

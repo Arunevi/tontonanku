@@ -102,6 +102,31 @@ UPDATE videos SET available_heights = NULL;
 -- Urutan manual (diatur dengan drag) untuk galeri dan tiap koleksi.
 ALTER TABLE videos ADD COLUMN position INTEGER;
 ALTER TABLE collection_items ADD COLUMN position INTEGER;
+"#, r#"
+-- Langganan kanal dan playlist: video baru diperiksa berkala.
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    url              TEXT NOT NULL UNIQUE,
+    title            TEXT NOT NULL,
+    kind             TEXT NOT NULL DEFAULT 'channel',
+    quality          TEXT NOT NULL DEFAULT 'best',
+    auto_download    INTEGER NOT NULL DEFAULT 1,
+    created_at       INTEGER NOT NULL,
+    last_checked_at  INTEGER,
+    last_error       TEXT
+);
+-- Video yang pernah terlihat di tiap langganan.
+-- status: 'seen' (sudah ada saat berlangganan), 'new', 'queued', 'skipped'.
+CREATE TABLE IF NOT EXISTS subscription_items (
+    subscription_id  INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+    video_id         TEXT NOT NULL,
+    title            TEXT NOT NULL,
+    url              TEXT NOT NULL,
+    duration         REAL,
+    status           TEXT NOT NULL DEFAULT 'seen',
+    first_seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (subscription_id, video_id)
+);
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +297,12 @@ pub struct Settings {
     pub max_parallel: u32,
     pub theme: String,
     pub autoplay_next: bool,
+    /// Fitur jaringan lokal (nonton bareng, kirim video). Mati sampai dinyalakan.
+    #[serde(default)]
+    pub lan_enabled: bool,
+    /// Nama perangkat yang terlihat oleh perangkat lain di jaringan.
+    #[serde(default)]
+    pub device_name: String,
 }
 
 pub fn now_ms() -> i64 {
@@ -347,6 +378,8 @@ impl Db {
                 .get_setting("autoplay_next")?
                 .map(|v| v == "1")
                 .unwrap_or(true),
+            lan_enabled: self.get_setting("lan_enabled")?.map(|v| v == "1").unwrap_or(false),
+            device_name: self.get_setting("device_name")?.unwrap_or_default(),
         })
     }
 
@@ -356,6 +389,8 @@ impl Db {
         self.set_setting("max_parallel", &s.max_parallel.to_string())?;
         self.set_setting("theme", &s.theme)?;
         self.set_setting("autoplay_next", if s.autoplay_next { "1" } else { "0" })?;
+        self.set_setting("lan_enabled", if s.lan_enabled { "1" } else { "0" })?;
+        self.set_setting("device_name", &s.device_name)?;
         Ok(())
     }
 
@@ -847,6 +882,217 @@ impl Db {
             }
             Ok(())
         })
+    }
+}
+
+// ---------- Langganan ----------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    /// "channel" | "playlist"
+    pub kind: String,
+    pub quality: String,
+    pub auto_download: bool,
+    pub created_at: i64,
+    pub last_checked_at: Option<i64>,
+    pub last_error: Option<String>,
+    /// Video baru yang belum diunduh atau diabaikan.
+    pub new_count: i64,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionItem {
+    pub subscription_id: i64,
+    pub video_id: String,
+    pub title: String,
+    pub url: String,
+    pub duration: Option<f64>,
+    pub status: String,
+    pub first_seen_at: i64,
+    /// Sudah ada di galeri.
+    pub downloaded: bool,
+}
+
+impl Db {
+    pub fn list_subscriptions(&self) -> AppResult<Vec<Subscription>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT s.id, s.url, s.title, s.kind, s.quality, s.auto_download, s.created_at, s.last_checked_at, s.last_error,
+                    (SELECT COUNT(*) FROM subscription_items i WHERE i.subscription_id = s.id AND i.status = 'new'
+                        AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.id = i.video_id)),
+                    (SELECT COUNT(*) FROM subscription_items i WHERE i.subscription_id = s.id)
+                 FROM subscriptions s ORDER BY s.title COLLATE NOCASE",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(Subscription {
+                        id: r.get(0)?,
+                        url: r.get(1)?,
+                        title: r.get(2)?,
+                        kind: r.get(3)?,
+                        quality: r.get(4)?,
+                        auto_download: r.get::<_, i64>(5)? != 0,
+                        created_at: r.get(6)?,
+                        last_checked_at: r.get(7)?,
+                        last_error: r.get(8)?,
+                        new_count: r.get(9)?,
+                        item_count: r.get(10)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    pub fn get_subscription(&self, id: i64) -> AppResult<Subscription> {
+        self.list_subscriptions()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| AppError::NotFound("langganan".into()))
+    }
+
+    pub fn subscription_by_url(&self, url: &str) -> AppResult<Option<i64>> {
+        self.with(|c| Ok(c.query_row("SELECT id FROM subscriptions WHERE url = ?1", [url], |r| r.get(0)).optional()?))
+    }
+
+    pub fn create_subscription(&self, url: &str, title: &str, kind: &str, quality: &str, auto_download: bool) -> AppResult<i64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO subscriptions(url, title, kind, quality, auto_download, created_at, last_checked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![url, title, kind, quality, auto_download as i64, now_ms()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn update_subscription(&self, id: i64, quality: &str, auto_download: bool) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE subscriptions SET quality = ?2, auto_download = ?3 WHERE id = ?1",
+                params![id, quality, auto_download as i64],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn mark_subscription_checked(&self, id: i64, error: Option<&str>) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE subscriptions SET last_checked_at = ?2, last_error = ?3 WHERE id = ?1",
+                params![id, now_ms(), error],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_subscription(&self, id: i64) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM subscriptions WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// ID video yang sudah pernah dicatat untuk langganan ini.
+    pub fn subscription_known_ids(&self, id: i64) -> AppResult<std::collections::HashSet<String>> {
+        self.with(|c| {
+            let mut stmt = c.prepare("SELECT video_id FROM subscription_items WHERE subscription_id = ?1")?;
+            let ids = stmt.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(ids)
+        })
+    }
+
+    pub fn add_subscription_item(&self, id: i64, video_id: &str, title: &str, url: &str, duration: Option<f64>, status: &str) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO subscription_items(subscription_id, video_id, title, url, duration, status, first_seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, video_id, title, url, duration, status, now_ms()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn set_subscription_item_status(&self, id: i64, video_id: &str, status: &str) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE subscription_items SET status = ?3 WHERE subscription_id = ?1 AND video_id = ?2",
+                params![id, video_id, status],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Video terbaru dari satu langganan (yang 'seen' saat berlangganan tidak ikut).
+    pub fn list_subscription_items(&self, id: i64) -> AppResult<Vec<SubscriptionItem>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT i.subscription_id, i.video_id, i.title, i.url, i.duration, i.status, i.first_seen_at,
+                    EXISTS (SELECT 1 FROM videos v WHERE v.id = i.video_id)
+                 FROM subscription_items i WHERE i.subscription_id = ?1 AND i.status != 'seen'
+                 ORDER BY i.first_seen_at DESC, i.rowid ASC LIMIT 200",
+            )?;
+            let rows = stmt
+                .query_map([id], |r| {
+                    Ok(SubscriptionItem {
+                        subscription_id: r.get(0)?,
+                        video_id: r.get(1)?,
+                        title: r.get(2)?,
+                        url: r.get(3)?,
+                        duration: r.get(4)?,
+                        status: r.get(5)?,
+                        first_seen_at: r.get(6)?,
+                        downloaded: r.get::<_, i64>(7)? != 0,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    // ---------- Ganti nama ----------
+
+    pub fn set_title(&self, id: &str, title: &str) -> AppResult<()> {
+        self.with(|c| {
+            let n = c.execute("UPDATE videos SET title = ?2 WHERE id = ?1", params![id, title])?;
+            if n == 0 {
+                return Err(AppError::NotFound(format!("video {id}")));
+            }
+            Ok(())
+        })
+    }
+
+    /// Mengganti path semua berkas milik video setelah berkasnya diganti nama di disk.
+    /// `map` berisi pasangan (path lama, path baru).
+    pub fn replace_paths(&self, id: &str, map: &[(String, String)]) -> AppResult<()> {
+        let swap = |p: &str| map.iter().find(|(a, _)| a == p).map(|(_, b)| b.clone()).unwrap_or_else(|| p.to_string());
+        let v = self.get_video(id)?;
+        let mut conn = self.conn.lock().map_err(|_| AppError::Other("Database terkunci".into()))?;
+        let tx = conn.transaction()?;
+        let subs: Vec<Subtitle> = v.subtitles.iter().map(|s| Subtitle { lang: s.lang.clone(), path: swap(&s.path) }).collect();
+        tx.execute(
+            "UPDATE videos SET file_path = ?2, thumbnail_path = ?3, subtitles = ?4 WHERE id = ?1",
+            params![
+                id,
+                swap(&v.file_path),
+                v.thumbnail_path.as_deref().map(swap),
+                serde_json::to_string(&subs).unwrap_or_else(|_| "[]".into())
+            ],
+        )?;
+        for f in &v.files {
+            tx.execute(
+                "UPDATE video_files SET file_path = ?3 WHERE video_id = ?1 AND label = ?2",
+                params![id, f.label, swap(&f.file_path)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 

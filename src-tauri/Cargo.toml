@@ -1,6 +1,6 @@
 [package]
 name = "tontonanku"
-version = "0.2.5"
+version = "0.2.6"
 description = "TontonanKu — unduh video dan tonton offline"
 authors = ["TontonanKu"]
 edition = "2021"
@@ -28,6 +28,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 log = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tiny_http = "0.12"
 
 [profile.release]
 codegen-units = 1
