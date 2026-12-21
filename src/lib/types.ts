@@ -360,6 +360,15 @@ export interface Peer {
   ip: string;
   port: number;
   os: string;
+  /** Versi fitur kirim di perangkat itu: 1 = hanya satu video per kiriman. */
+  shareVersion: number;
+}
+
+export interface ShareResult {
+  /** Video yang ditawarkan. */
+  count: number;
+  /** Video yang dilewati karena berkasnya tidak ada di disk. */
+  skipped: number;
 }
 
 export interface LanStatus {
@@ -375,7 +384,12 @@ export interface OfferNotice {
   title: string;
   size: number;
   duration: number;
+  /** Semua video dalam kiriman sudah ada di galeri. */
   already: boolean;
+  count: number;
+  alreadyCount: number;
+  /** Nama koleksi bila yang dikirim satu koleksi. */
+  collection: string | null;
 }
 
 export interface TransferProgress {
@@ -386,6 +400,14 @@ export interface TransferProgress {
   done: boolean;
   error: string | null;
   videoId: string | null;
+  /** Video ke berapa yang sedang diterima (mulai 1). */
+  index: number;
+  count: number;
+  /** Judul video yang sedang diterima. */
+  current: string;
+  receivedCount: number;
+  failedCount: number;
+  collectionId: number | null;
 }
 
 export interface InviteNotice {

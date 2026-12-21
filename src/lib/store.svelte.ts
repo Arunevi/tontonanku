@@ -31,6 +31,13 @@ import { sharedVideo } from "./media";
  */
 export type PlayerMode = "watch" | "full" | "dock";
 
+/** Isi dialog "Kirim ke perangkat lain". */
+export interface ShareTarget {
+  videos: Video[];
+  /** Diisi bila yang dikirim satu koleksi utuh (beserta subkoleksinya). */
+  collection?: Collection;
+}
+
 export type Route = "gallery" | "downloads" | "subscriptions" | "collections" | "storage" | "settings";
 
 /** Nonton bareng yang sedang diikuti: sebagai tuan rumah atau anggota. */
@@ -110,7 +117,8 @@ class AppStore {
   /** Berkas sedang diseret dari Finder/Explorer ke jendela. */
   fileDragOver = $state(false);
   /** Video yang akan dikirim ke perangkat lain. */
-  sharing = $state<Video | null>(null);
+  /** Dialog kirim ke perangkat lain: beberapa video, atau satu koleksi utuh. */
+  sharing = $state<ShareTarget | null>(null);
   /** Dialog undang nonton bareng terbuka. */
   partyPicker = $state(false);
   peers = $state<Peer[]>([]);
@@ -361,17 +369,36 @@ class AppStore {
   }
 
   private onOffer(o: OfferNotice) {
+    const count = o.count ?? 1;
+    const what = o.collection ? `koleksi "${o.collection}"` : count > 1 ? `${count} video` : "video";
+    let note = "";
+    if (o.already) note = count > 1 ? " · semuanya sudah ada di galerimu" : " · sudah ada di galerimu";
+    else if (o.alreadyCount) note = ` · ${o.alreadyCount} sudah ada di galerimu`;
     const id = this.toast(
       {
         tone: "info",
-        title: `${o.fromName} mengirim video`,
-        message: `${o.title} · ${formatBytes(o.size, 0)}${o.already ? " · sudah ada di galerimu" : ""}`,
+        title: `${o.fromName} mengirim ${what}`,
+        message: `${o.title} · ${formatBytes(o.size, 0)}${note}`,
         action: {
           label: "Terima",
           run: () => {
             this.dismiss(id);
             api.lanAcceptOffer(o.offerId).catch((e) => this.error(e, "Kiriman gagal diterima"));
-            this.transfers[o.offerId] = { offerId: o.offerId, title: o.title, received: 0, total: o.size, done: false, error: null, videoId: null };
+            this.transfers[o.offerId] = {
+              offerId: o.offerId,
+              title: o.title,
+              received: 0,
+              total: o.size,
+              done: false,
+              error: null,
+              videoId: null,
+              index: 0,
+              count,
+              current: "",
+              receivedCount: 0,
+              failedCount: 0,
+              collectionId: null,
+            };
           },
         },
       },
@@ -385,11 +412,24 @@ class AppStore {
       return;
     }
     delete this.transfers[t.offerId];
-    if (t.error) this.toast({ tone: "error", title: "Kiriman gagal", message: `${t.title}: ${t.error}` }, 10000);
-    else {
-      this.toast({ tone: "success", title: "Kiriman diterima", message: t.title });
-      this.bumpLibrary();
+    if (t.error) {
+      this.toast({ tone: "error", title: "Kiriman gagal", message: `${t.title}: ${t.error}` }, 10000);
+      return;
     }
+    const many = (t.count ?? 1) > 1;
+    const failed = t.failedCount ? ` ${t.failedCount} video gagal diterima.` : "";
+    const collectionId = t.collectionId;
+    this.toast(
+      {
+        tone: t.failedCount ? "info" : "success",
+        title: many ? `${t.receivedCount} video diterima` : "Kiriman diterima",
+        message: `${t.title}${failed ? ` ·${failed}` : ""}`,
+        action: collectionId != null ? { label: "Buka koleksi", run: () => this.openCollection(collectionId) } : undefined,
+      },
+      failed ? 10000 : undefined,
+    );
+    if (collectionId != null) void this.refreshMeta();
+    this.bumpLibrary();
   }
 
   private onInvite(i: InviteNotice) {

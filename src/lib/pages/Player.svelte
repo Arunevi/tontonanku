@@ -1399,7 +1399,7 @@
                 </button>
               {/if}
               {#if !video.remote}
-                <button class="btn-soft h-9" onclick={() => (store.sharing = video)} title="Kirim ke perangkat lain di jaringan yang sama">
+                <button class="btn-soft h-9" onclick={() => (store.sharing = { videos: [video] })} title="Kirim ke perangkat lain di jaringan yang sama">
                   <Send class="size-4" /> Kirim
                 </button>
                 <button class="btn-soft h-9 {video.favorite ? 'text-accent' : ''}" onclick={() => store.toggleFavorite(video)}>

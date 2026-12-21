@@ -149,7 +149,7 @@
     <ImportDialog paths={store.importPaths} onclose={() => (store.importPaths = null)} />
   {/if}
   {#if store.sharing}
-    <ShareDialog video={store.sharing} onclose={() => (store.sharing = null)} />
+    <ShareDialog target={store.sharing} onclose={() => (store.sharing = null)} />
   {/if}
   {#if store.wifiPrompt}
     <WifiPrompt ids={store.wifiPrompt.ids} ssid={store.wifiPrompt.ssid} onclose={() => (store.wifiPrompt = null)} />
@@ -179,6 +179,9 @@
       {#each transfers as t (t.offerId)}
         <div class="card p-3 shadow-card">
           <p class="truncate text-sm font-medium">Menerima: {t.title}</p>
+          {#if (t.count ?? 1) > 1}
+            <p class="mt-0.5 truncate text-xs text-muted">Video {Math.max(1, t.index)} dari {t.count}{t.current ? ` · ${t.current}` : ""}</p>
+          {/if}
           <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-fg/10">
             <div class="h-full bg-accent transition-all" style="width: {t.total ? Math.min(100, (t.received / t.total) * 100) : 0}%"></div>
           </div>

@@ -29,6 +29,11 @@ pub const HTTP_PORT: u16 = 47390;
 pub const DISCOVERY_PORT: u16 = 47391;
 const APP_TAG: &str = "tontonanku";
 const PROTOCOL: u32 = 1;
+/// Versi fitur kirim. 2 = bisa menerima banyak video sekaligus dan koleksi.
+/// Diumumkan di kolom terpisah supaya versi lama tetap saling melihat.
+const SHARE_VERSION: u32 = 2;
+/// Batas video dalam satu kiriman.
+const MAX_SHARE_VIDEOS: usize = 500;
 const PEER_TTL: Duration = Duration::from_secs(12);
 const MEMBER_TTL: Duration = Duration::from_secs(6);
 const SHARE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -50,6 +55,8 @@ pub struct Peer {
     pub ip: String,
     pub port: u16,
     pub os: String,
+    /// Versi fitur kirim di perangkat itu (1 = hanya satu video per kiriman).
+    pub share_version: u32,
     #[serde(skip)]
     seen: Option<Instant>,
 }
@@ -64,6 +71,8 @@ struct Announce {
     os: String,
     #[serde(default)]
     bye: bool,
+    #[serde(default)]
+    share: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +85,19 @@ struct SharedFile {
     size: i64,
 }
 
+/// Satu video di dalam kiriman.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfferItem {
+    /// Metadata video; semua path dikosongkan.
+    video: Video,
+    files: Vec<SharedFile>,
+    thumb: Option<SharedFile>,
+    subs: Vec<SharedFile>,
+}
+
+/// Tawaran kiriman. Video pertama ada di kolom lama (`video`, `files`, …) supaya
+/// versi lama tetap bisa menerima kiriman satu video; video berikutnya di `more`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Offer {
@@ -84,11 +106,42 @@ struct Offer {
     from_name: String,
     port: u16,
     token: String,
-    /// Metadata video; semua path dikosongkan.
     video: Video,
     files: Vec<SharedFile>,
     thumb: Option<SharedFile>,
     subs: Vec<SharedFile>,
+    #[serde(default)]
+    more: Vec<OfferItem>,
+    /// Nama koleksi bila yang dibagikan satu koleksi utuh.
+    #[serde(default)]
+    collection: Option<String>,
+}
+
+impl Offer {
+    fn first(&self) -> OfferItem {
+        OfferItem { video: self.video.clone(), files: self.files.clone(), thumb: self.thumb.clone(), subs: self.subs.clone() }
+    }
+
+    fn items(&self) -> Vec<OfferItem> {
+        let mut v = vec![self.first()];
+        v.extend(self.more.iter().cloned());
+        v
+    }
+
+    fn total_size(&self) -> i64 {
+        self.items().iter().flat_map(|i| i.files.iter()).map(|f| f.size.max(0)).sum()
+    }
+
+    /// Judul singkat untuk pemberitahuan: nama koleksi, judul video, atau "N video".
+    fn label(&self) -> String {
+        let n = 1 + self.more.len();
+        let t = match &self.collection {
+            Some(c) => format!("Koleksi {c}"),
+            None if n == 1 => self.video.title.clone(),
+            None => format!("{} dan {} video lain", self.video.title, n - 1),
+        };
+        t.chars().take(300).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,8 +152,14 @@ pub struct OfferNotice {
     pub title: String,
     pub size: i64,
     pub duration: f64,
-    /// Video ini sudah ada di galeri penerima.
+    /// Semua video ini sudah ada di galeri penerima.
     pub already: bool,
+    /// Jumlah video dalam kiriman.
+    pub count: usize,
+    /// Berapa di antaranya yang sudah ada di galeri penerima.
+    pub already_count: usize,
+    /// Nama koleksi bila yang dikirim satu koleksi.
+    pub collection: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -113,6 +172,17 @@ pub struct TransferProgress {
     pub done: bool,
     pub error: Option<String>,
     pub video_id: Option<String>,
+    /// Video ke berapa yang sedang diterima (mulai 1) dari `count`.
+    pub index: usize,
+    pub count: usize,
+    /// Judul video yang sedang diterima.
+    pub current: String,
+    /// Video yang masuk galeri (termasuk yang sudah ada sebelumnya).
+    pub received_count: usize,
+    /// Video yang gagal diterima.
+    pub failed_count: usize,
+    /// Koleksi tempat video kiriman dimasukkan.
+    pub collection_id: Option<i64>,
 }
 
 /// Isi video yang ditampilkan ke anggota nonton bareng.
@@ -213,7 +283,7 @@ struct JoinedParty {
 }
 
 struct ShareToken {
-    video_id: String,
+    video_ids: Vec<String>,
     created: Instant,
 }
 
@@ -360,6 +430,7 @@ fn announce_packet(inner: &Inner, bye: bool) -> Vec<u8> {
         port: inner.port,
         os: os_name().into(),
         bye,
+        share: SHARE_VERSION,
     })
     .unwrap_or_default()
 }
@@ -423,10 +494,15 @@ fn discovery(udp: UdpSocket, stop: Arc<AtomicBool>) {
                             ip: from.ip().to_string(),
                             port: a.port,
                             os: a.os.chars().take(12).collect(),
+                            share_version: a.share.max(1),
                             seen: Some(Instant::now()),
                         };
                         let is_new = !inner.peers.contains_key(&a.id);
-                        changed = inner.peers.get(&a.id).map(|p| p.name != peer.name || p.ip != peer.ip || p.port != peer.port).unwrap_or(true);
+                        changed = inner
+                            .peers
+                            .get(&a.id)
+                            .map(|p| p.name != peer.name || p.ip != peer.ip || p.port != peer.port || p.share_version != peer.share_version)
+                            .unwrap_or(true);
                         inner.peers.insert(a.id.clone(), peer);
                         if is_new {
                             // Balas langsung supaya perangkat baru segera melihat kita.
@@ -702,21 +778,41 @@ fn handle(mut req: tiny_http::Request) {
                 return;
             };
             let Some(ip) = remote else { return };
-            let already = APP.get().map(|a| st(a).db.video_exists(&offer.video.id).unwrap_or(false)).unwrap_or(false);
+            if offer.more.len() + 1 > MAX_SHARE_VIDEOS {
+                let _ = req.respond(json_response(413, &"terlalu banyak video"));
+                return;
+            }
+            let items = offer.items();
+            let already_count = APP
+                .get()
+                .map(|a| items.iter().filter(|i| st(a).db.video_exists(&i.video.id).unwrap_or(false)).count())
+                .unwrap_or(0);
             let notice = OfferNotice {
                 offer_id: offer.offer_id.clone(),
                 from_name: clean_device_name(&offer.from_name),
-                title: offer.video.title.chars().take(300).collect(),
-                size: offer.files.iter().map(|f| f.size).sum(),
-                duration: offer.video.duration,
-                already,
+                title: offer.label(),
+                size: offer.total_size(),
+                duration: items.iter().map(|i| i.video.duration.max(0.0)).sum(),
+                already: already_count == items.len(),
+                count: items.len(),
+                already_count,
+                collection: offer.collection.as_ref().map(|c| c.trim().chars().take(100).collect()),
             };
             lan().offers.insert(offer.offer_id.clone(), (offer, ip));
             emit(EVENT_OFFER, notice);
             let _ = req.respond(json_response(200, &"ok"));
         }
         ("GET", ["ttk", "f", token, kind, label]) => {
-            let file = shared_file(token, kind, label);
+            let file = shared_file(token, 0, kind, label);
+            match file {
+                Some(p) => serve_file(req, &p),
+                None => {
+                    let _ = req.respond(json_response(404, &"tidak ada"));
+                }
+            }
+        }
+        ("GET", ["ttk", "f", token, index, kind, label]) => {
+            let file = index.parse::<usize>().ok().and_then(|i| shared_file(token, i, kind, label));
             match file {
                 Some(p) => serve_file(req, &p),
                 None => {
@@ -841,9 +937,9 @@ fn member_names(inner: &Inner) -> Vec<String> {
     v
 }
 
-/// Berkas milik video yang dibagikan dengan `token`.
-fn shared_file(token: &str, kind: &str, label: &str) -> Option<PathBuf> {
-    let video_id = lan().shares.get(token)?.video_id.clone();
+/// Berkas milik video ke-`index` dalam kiriman dengan `token`.
+fn shared_file(token: &str, index: usize, kind: &str, label: &str) -> Option<PathBuf> {
+    let video_id = lan().shares.get(token)?.video_ids.get(index)?.clone();
     let app = APP.get()?;
     let video = st(app).db.get_video(&video_id).ok()?;
     let path = match kind {
@@ -894,11 +990,8 @@ fn public_video(v: &Video) -> Video {
     v
 }
 
-/// Menawarkan video ke perangkat lain. Penerima memilih Terima atau Tolak.
-pub fn share(app: &AppHandle, peer_id: &str, video_id: &str) -> AppResult<()> {
-    let addr = peer_addr(peer_id)?;
-    let video = st(app).db.get_video(video_id)?;
-    let token = uuid::Uuid::new_v4().simple().to_string();
+/// Berkas video di disk yang bisa dikirim. `None` bila tidak ada satu pun berkasnya.
+fn offer_item(video: &Video) -> Option<OfferItem> {
     let mut files: Vec<SharedFile> = video
         .files
         .iter()
@@ -913,7 +1006,7 @@ pub fn share(app: &AppHandle, peer_id: &str, video_id: &str) -> AppResult<()> {
         });
     }
     if files.is_empty() {
-        return Err(AppError::NotFound("berkas video di disk".into()));
+        return None;
     }
     let thumb = video
         .thumbnail_path
@@ -926,27 +1019,100 @@ pub fn share(app: &AppHandle, peer_id: &str, video_id: &str) -> AppResult<()> {
         .filter(|s| Path::new(&s.path).exists())
         .map(|s| SharedFile { label: s.lang.clone(), name: file_name(&s.path), size: 0 })
         .collect();
+    Some(OfferItem { video: public_video(video), files, thumb, subs })
+}
+
+/// Hasil menawarkan kiriman.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareResult {
+    /// Video yang ditawarkan.
+    pub count: usize,
+    /// Video yang dilewati karena berkasnya tidak ada di disk.
+    pub skipped: usize,
+}
+
+/// Menawarkan satu atau beberapa video (atau satu koleksi utuh) ke perangkat lain.
+/// Penerima memilih Terima atau Tolak untuk seluruh kiriman.
+pub fn share(app: &AppHandle, peer_id: &str, video_ids: &[String], collection_id: Option<i64>) -> AppResult<ShareResult> {
+    let addr = peer_addr(peer_id)?;
+    let peer_version = lan().peers.get(peer_id).map(|p| p.share_version).unwrap_or(1);
+    let db = &st(app).db;
+    let (videos, collection) = match collection_id {
+        Some(cid) => {
+            let name = db
+                .list_collections()?
+                .into_iter()
+                .find(|c| c.id == cid)
+                .map(|c| c.name)
+                .ok_or_else(|| AppError::NotFound("koleksi".into()))?;
+            let q = crate::db::VideoQuery { collection_id: Some(cid), sort: crate::db::SortBy::Manual, ..Default::default() };
+            (db.list_videos(&q)?, Some(name))
+        }
+        None => {
+            let mut seen = std::collections::HashSet::new();
+            let mut list = Vec::new();
+            for id in video_ids {
+                if seen.insert(id.clone()) {
+                    list.push(db.get_video(id)?);
+                }
+            }
+            (list, None)
+        }
+    };
+    if videos.is_empty() {
+        return Err(AppError::Other(match collection {
+            Some(_) => "Koleksi ini masih kosong.".into(),
+            None => "Pilih minimal satu video.".into(),
+        }));
+    }
+    if videos.len() > MAX_SHARE_VIDEOS {
+        return Err(AppError::Other(format!("Paling banyak {MAX_SHARE_VIDEOS} video dalam satu kiriman.")));
+    }
+    let mut items: Vec<OfferItem> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for v in &videos {
+        if let Some(item) = offer_item(v) {
+            ids.push(v.id.clone());
+            items.push(item);
+        }
+    }
+    let skipped = videos.len() - items.len();
+    if items.is_empty() {
+        return Err(AppError::NotFound("berkas video di disk".into()));
+    }
+    if (items.len() > 1 || collection.is_some()) && peer_version < 2 {
+        return Err(AppError::Other(
+            "Perangkat itu memakai TontonanKu versi lama yang hanya bisa menerima satu video per kiriman. Perbarui TontonanKu di sana dulu.".into(),
+        ));
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
     let (from_id, from_name, port) = {
         let mut inner = lan();
-        inner.shares.insert(token.clone(), ShareToken { video_id: video_id.into(), created: Instant::now() });
+        inner.shares.insert(token.clone(), ShareToken { video_ids: ids, created: Instant::now() });
         (inner.device_id.clone(), inner.name.clone(), inner.port)
     };
+    let count = items.len();
+    let mut rest = items.into_iter();
+    let first = rest.next().expect("minimal satu video");
     let offer = Offer {
         offer_id: uuid::Uuid::new_v4().to_string(),
         from_id,
         from_name,
         port,
         token,
-        video: public_video(&video),
-        files,
-        thumb,
-        subs,
+        video: first.video,
+        files: first.files,
+        thumb: first.thumb,
+        subs: first.subs,
+        more: rest.collect(),
+        collection,
     };
     let (status, _) = post_json(addr, "/ttk/offer", &offer)?;
     if status != 200 {
         return Err(AppError::Other(format!("Perangkat itu menolak kiriman (kode {status}).")));
     }
-    Ok(())
+    Ok(ShareResult { count, skipped })
 }
 
 pub fn decline_offer(offer_id: &str) {
@@ -973,55 +1139,152 @@ pub fn accept_offer(app: &AppHandle, offer_id: &str) -> AppResult<()> {
         .ok_or_else(|| AppError::NotFound("kiriman (mungkin sudah diterima atau kedaluwarsa)".into()))?;
     let app = app.clone();
     std::thread::spawn(move || {
-        let title = offer.video.title.clone();
-        let mut progress = TransferProgress { offer_id: offer.offer_id.clone(), title: title.clone(), ..Default::default() };
-        let result = receive(&app, &offer, ip, &mut progress);
+        let mut progress = TransferProgress {
+            offer_id: offer.offer_id.clone(),
+            title: offer.label(),
+            count: offer.more.len() + 1,
+            ..Default::default()
+        };
+        let result = receive_all(&app, &offer, ip, &mut progress);
+        progress.done = true;
         match result {
             Ok(id) => {
-                progress.done = true;
-                progress.video_id = Some(id.clone());
-                let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &id);
+                progress.video_id = id;
+                let _ = app.emit(library::EVENT_LIBRARY_CHANGED, progress.video_id.clone().unwrap_or_default());
             }
-            Err(e) => {
-                progress.done = true;
-                progress.error = Some(e.to_string());
-            }
+            Err(e) => progress.error = Some(e.to_string()),
         }
         let _ = app.emit(EVENT_TRANSFER, progress);
     });
     Ok(())
 }
 
-fn receive(app: &AppHandle, offer: &Offer, ip: IpAddr, progress: &mut TransferProgress) -> AppResult<String> {
+/// Koleksi teratas dengan nama yang sama, atau koleksi baru.
+fn target_collection(app: &AppHandle, name: &str) -> AppResult<i64> {
+    let db = &st(app).db;
+    let name = name.trim();
+    let name = if name.is_empty() { "Kiriman" } else { name };
+    if let Some(c) = db
+        .list_collections()?
+        .into_iter()
+        .find(|c| c.parent_id.is_none() && c.name.trim().to_lowercase() == name.to_lowercase())
+    {
+        return Ok(c.id);
+    }
+    db.create_collection(&name.chars().take(100).collect::<String>(), None)
+}
+
+/// Menerima semua video dalam kiriman, satu per satu. Video yang gagal dilewati;
+/// kiriman dianggap gagal hanya bila tidak ada satu pun yang masuk galeri.
+/// Mengembalikan id video pertama yang masuk galeri.
+fn receive_all(app: &AppHandle, offer: &Offer, ip: IpAddr, progress: &mut TransferProgress) -> AppResult<Option<String>> {
     let state = st(app);
     let addr = SocketAddr::new(ip, offer.port);
-    let existing = state.db.get_video(&offer.video.id).ok();
-    let have: Vec<String> = existing.as_ref().map(|v| v.files.iter().map(|f| f.label.clone()).collect()).unwrap_or_default();
-    let wanted: Vec<&SharedFile> = offer.files.iter().filter(|f| !have.contains(&f.label)).collect();
-    if wanted.is_empty() {
-        return Err(AppError::Other("Video ini sudah ada di galerimu.".into()));
+    let items = offer.items();
+    // Ukuran total hanya dari berkas yang belum dimiliki.
+    let mut total = 0u64;
+    for item in &items {
+        let have: Vec<String> = state.db.get_video(&item.video.id).map(|v| v.files.iter().map(|f| f.label.clone()).collect()).unwrap_or_default();
+        total += item.files.iter().filter(|f| !have.contains(&f.label)).map(|f| f.size.max(0) as u64).sum::<u64>();
     }
-    progress.total = wanted.iter().map(|f| f.size.max(0) as u64).sum();
+    progress.total = total;
     let dir = PathBuf::from(state.settings().download_dir).join(format!("Kiriman dari {}", crate::manage::safe_file_name(&offer.from_name)));
     std::fs::create_dir_all(&dir)?;
     if let Ok(free) = fs4::available_space(&dir) {
-        if free < progress.total + 200 * 1024 * 1024 {
-            return Err(AppError::DiskFull("Ruang penyimpanan tidak cukup untuk menerima video ini.".into()));
+        if free < total + 200 * 1024 * 1024 {
+            return Err(AppError::DiskFull(match items.len() {
+                1 => "Ruang penyimpanan tidak cukup untuk menerima video ini.".into(),
+                n => format!("Ruang penyimpanan tidak cukup untuk menerima {n} video ini."),
+            }));
         }
     }
     library::allow_dir(app, &dir);
+    let collection_id = match &offer.collection {
+        Some(name) => Some(target_collection(app, name)?),
+        None => None,
+    };
+    progress.collection_id = collection_id;
+
+    let mut first_id = None;
+    let mut last_error = None;
+    for (i, item) in items.iter().enumerate() {
+        progress.index = i + 1;
+        progress.current = item.video.title.chars().take(300).collect();
+        let _ = app.emit(EVENT_TRANSFER, progress.clone());
+        let result = if state.db.get_video(&item.video.id).map(|v| item.files.iter().all(|f| v.files.iter().any(|x| x.label == f.label))).unwrap_or(false) {
+            // Sudah lengkap di galeri: cukup dimasukkan ke koleksi.
+            Ok(item.video.id.clone())
+        } else {
+            receive_one(app, offer, i, item, addr, &dir, progress)
+        };
+        match result {
+            Ok(id) => {
+                if let Some(cid) = collection_id {
+                    let _ = state.db.set_in_collection(cid, &id, true);
+                }
+                progress.received_count += 1;
+                first_id.get_or_insert(id);
+            }
+            Err(e) => {
+                log::warn!("gagal menerima {}: {e}", item.video.title);
+                progress.failed_count += 1;
+                last_error = Some(e);
+            }
+        }
+    }
+    match (first_id, last_error) {
+        (None, Some(e)) => Err(e),
+        (None, None) => Err(AppError::Other("Tidak ada video yang diterima.".into())),
+        (Some(id), _) => Ok(Some(id)),
+    }
+}
+
+/// Alamat berkas video ke-`index`: video pertama memakai alamat lama supaya
+/// kiriman ke/dari versi lama tetap jalan.
+fn item_path(token: &str, index: usize, kind: &str, label: &str) -> String {
+    if index == 0 {
+        format!("/ttk/f/{token}/{kind}/{}", url_part(label))
+    } else {
+        format!("/ttk/f/{token}/{index}/{kind}/{}", url_part(label))
+    }
+}
+
+fn receive_one(
+    app: &AppHandle,
+    offer: &Offer,
+    index: usize,
+    item: &OfferItem,
+    addr: SocketAddr,
+    dir: &Path,
+    progress: &mut TransferProgress,
+) -> AppResult<String> {
+    let state = st(app);
+    let existing = state.db.get_video(&item.video.id).ok();
+    let have: Vec<String> = existing.as_ref().map(|v| v.files.iter().map(|f| f.label.clone()).collect()).unwrap_or_default();
+    let wanted: Vec<&SharedFile> = item.files.iter().filter(|f| !have.contains(&f.label)).collect();
+    if wanted.is_empty() {
+        return Ok(item.video.id.clone());
+    }
     let token = &offer.token;
-    let mut base_done = 0u64;
-    let mut files = Vec::new();
+    let mut files: Vec<VideoFile> = Vec::new();
     for f in &wanted {
-        let dest = unique_dest(&dir, &f.name);
-        let path = format!("/ttk/f/{token}/media/{}", url_part(&f.label));
-        let size = download(addr, &path, &dest, |n| {
-            let p = TransferProgress { received: base_done + n, ..progress.clone() };
+        let dest = unique_dest(dir, &f.name);
+        let base = progress.received;
+        let size = match download(addr, &item_path(token, index, "media", &f.label), &dest, |n| {
+            let p = TransferProgress { received: base + n, ..progress.clone() };
             let _ = app.emit(EVENT_TRANSFER, p);
-        })?;
-        base_done += size;
-        progress.received = base_done;
+        }) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&dest);
+                // Berkas yang sudah selesai dari video ini juga dibuang: video masuk utuh atau tidak sama sekali.
+                for done in &files {
+                    let _ = std::fs::remove_file(&done.file_path);
+                }
+                return Err(e);
+            }
+        };
+        progress.received = base + size;
         let height = f.label.strip_suffix('p').and_then(|h| h.parse::<i64>().ok());
         files.push(VideoFile {
             label: f.label.clone(),
@@ -1038,20 +1301,20 @@ fn receive(app: &AppHandle, offer: &Offer, ip: IpAddr, progress: &mut TransferPr
     // Thumbnail dan subtitle: kalau gagal, video tetap masuk galeri.
     let mut thumb = existing.as_ref().and_then(|v| v.thumbnail_path.clone());
     if thumb.is_none() {
-        if let Some(t) = &offer.thumb {
-            let dest = unique_dest(&dir, &t.name);
-            if download(addr, &format!("/ttk/f/{token}/thumb/thumb"), &dest, |_| {}).is_ok() {
+        if let Some(t) = &item.thumb {
+            let dest = unique_dest(dir, &t.name);
+            if download(addr, &item_path(token, index, "thumb", "thumb"), &dest, |_| {}).is_ok() {
                 thumb = Some(dest.to_string_lossy().into_owned());
             }
         }
     }
     let mut subs = existing.as_ref().map(|v| v.subtitles.clone()).unwrap_or_default();
-    for s in &offer.subs {
+    for s in &item.subs {
         if subs.iter().any(|x| x.lang == s.label) {
             continue;
         }
-        let dest = unique_dest(&dir, &s.name);
-        if download(addr, &format!("/ttk/f/{token}/sub/{}", url_part(&s.label)), &dest, |_| {}).is_ok() {
+        let dest = unique_dest(dir, &s.name);
+        if download(addr, &item_path(token, index, "sub", &s.label), &dest, |_| {}).is_ok() {
             subs.push(Subtitle { lang: s.label.clone(), path: dest.to_string_lossy().into_owned() });
         }
     }
@@ -1059,13 +1322,13 @@ fn receive(app: &AppHandle, offer: &Offer, ip: IpAddr, progress: &mut TransferPr
     match existing {
         Some(_) => {
             for f in &files {
-                state.db.add_file(&offer.video.id, f)?;
+                state.db.add_file(&item.video.id, f)?;
             }
-            state.db.set_subtitles(&offer.video.id, &subs)?;
+            state.db.set_subtitles(&item.video.id, &subs)?;
         }
         None => {
             let primary = files.iter().find(|f| f.label != "audio").unwrap_or(&files[0]).clone();
-            let mut v = offer.video.clone();
+            let mut v = item.video.clone();
             v.file_path = primary.file_path.clone();
             v.height = primary.height.or(v.height);
             v.filesize = primary.filesize;
@@ -1081,7 +1344,7 @@ fn receive(app: &AppHandle, offer: &Offer, ip: IpAddr, progress: &mut TransferPr
             state.db.upsert_video(&v)?;
         }
     }
-    Ok(offer.video.id.clone())
+    Ok(item.video.id.clone())
 }
 
 /// Label aman untuk dipakai di path URL (huruf, angka, '-', '_').
@@ -1348,6 +1611,47 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body.len(), data.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn video(id: &str, title: &str) -> Video {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "sourceUrl": "", "title": title, "channel": "", "channelId": "", "description": "",
+            "duration": 60.0, "width": null, "height": 720, "filesize": 10, "filePath": "", "thumbnailPath": null,
+            "subtitles": [], "audioOnly": false, "uploadDate": null, "downloadedAt": 0, "lastPosition": 0.0,
+            "lastPlayedAt": null, "favorite": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn offers_stay_compatible_with_old_versions() {
+        let file = SharedFile { label: "720p".into(), name: "a.mp4".into(), size: 10 };
+        let offer = Offer {
+            offer_id: "o".into(),
+            from_id: "f".into(),
+            from_name: "Mac".into(),
+            port: 1,
+            token: "t".into(),
+            video: video("a", "Satu"),
+            files: vec![file.clone()],
+            thumb: None,
+            subs: vec![],
+            more: vec![OfferItem { video: video("b", "Dua"), files: vec![file.clone()], thumb: None, subs: vec![] }],
+            collection: Some("Liburan".into()),
+        };
+        assert_eq!(offer.items().len(), 2);
+        assert_eq!(offer.total_size(), 20);
+        assert_eq!(offer.label(), "Koleksi Liburan");
+        // Versi lama: hanya kolom lama, tanpa `more` dan `collection`.
+        let mut old = serde_json::to_value(&offer).unwrap();
+        old.as_object_mut().unwrap().remove("more");
+        old.as_object_mut().unwrap().remove("collection");
+        let parsed: Offer = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.items().len(), 1);
+        assert_eq!(parsed.label(), "Satu");
+        // Video pertama memakai alamat lama.
+        assert_eq!(item_path("t", 0, "media", "720p"), "/ttk/f/t/media/720p");
+        assert_eq!(item_path("t", 3, "sub", "en/../x"), "/ttk/f/t/3/sub/enx");
     }
 
     #[test]

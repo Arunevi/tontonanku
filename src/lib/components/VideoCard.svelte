@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { EllipsisVertical, FolderPlus, Heart, Info, ListEnd, ListStart, Music, Pencil, Play, Send, Trash2 } from "@lucide/svelte";
+  import { Check, EllipsisVertical, FolderPlus, Heart, Info, ListEnd, ListStart, Music, Pencil, Play, Send, Trash2 } from "@lucide/svelte";
   import { store } from "../store.svelte";
   import { api } from "../api";
   import { formatBytes, formatDuration, formatRelative, resolutionLabel } from "../format";
@@ -14,6 +14,9 @@
     ondelete,
     oninspect,
     reorderable = false,
+    selecting = false,
+    selected = false,
+    onselect,
   }: {
     video: Video;
     onplay: () => void;
@@ -23,6 +26,10 @@
     oninspect: () => void;
     /** Boleh dijadikan sasaran untuk mengatur urutan dengan drag. */
     reorderable?: boolean;
+    /** Mode pilih: klik memilih video, bukan memutarnya. */
+    selecting?: boolean;
+    selected?: boolean;
+    onselect?: () => void;
   } = $props();
 
   /** Sisi tempat video yang diseret akan diletakkan (garis penanda). */
@@ -69,7 +76,7 @@
   class="group relative select-none transition-opacity {beingDragged ? 'opacity-40' : ''}"
   role="listitem"
   data-drop-video={reorderable ? video.id : undefined}
-  onpointerdown={(e) => beginDrag(e, video)}
+  onpointerdown={(e) => !selecting && beginDrag(e, video)}
   ondragstart={(e) => e.preventDefault()}
   onmouseenter={enter}
   onmouseleave={() => {
@@ -80,8 +87,13 @@
   <button
     class="relative block aspect-video w-full overflow-hidden rounded-2xl bg-sunken ring-1 ring-line transition-all duration-500 ease-out-soft
       group-hover:-translate-y-1 group-hover:shadow-card group-hover:ring-accent/40"
-    onclick={() => !drag.justDropped && onplay()}
-    aria-label="Putar {video.title}"
+    onclick={() => {
+      if (drag.justDropped) return;
+      if (selecting) onselect?.();
+      else onplay();
+    }}
+    aria-label={selecting ? `${selected ? "Batal pilih" : "Pilih"} ${video.title}` : `Putar ${video.title}`}
+    aria-pressed={selecting ? selected : undefined}
   >
     {#if thumb}
       <img
@@ -131,6 +143,16 @@
         {formatDuration(video.duration)}
       </span>
     </div>
+
+    {#if selecting}
+      <div class="absolute inset-0 transition-colors {selected ? 'bg-accent/25 ring-4 ring-inset ring-accent' : ''}"></div>
+      <span
+        class="absolute left-2.5 top-2.5 grid size-7 place-items-center rounded-full border-2 shadow
+          {selected ? 'border-accent bg-accent text-white' : 'border-white/90 bg-black/30 text-transparent backdrop-blur'}"
+      >
+        <Check class="size-4" strokeWidth={3} />
+      </span>
+    {/if}
 
     {#if watched > 1}
       <div class="absolute inset-x-0 bottom-0 h-1 bg-white/20">
@@ -192,7 +214,7 @@
             class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
             onclick={() => {
               menuOpen = false;
-              store.sharing = video;
+              store.sharing = { videos: [video] };
             }}><Send class="size-4 text-muted" /> Kirim ke perangkat lain</button
           >
           <button

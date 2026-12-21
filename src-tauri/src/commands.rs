@@ -476,8 +476,13 @@ pub fn lan_status() -> crate::lan::LanStatus {
 }
 
 #[tauri::command]
-pub async fn lan_share(app: AppHandle, peer_id: String, video_id: String) -> AppResult<()> {
-    tauri::async_runtime::spawn_blocking(move || crate::lan::share(&app, &peer_id, &video_id))
+pub async fn lan_share(
+    app: AppHandle,
+    peer_id: String,
+    video_ids: Vec<String>,
+    collection_id: Option<i64>,
+) -> AppResult<crate::lan::ShareResult> {
+    tauri::async_runtime::spawn_blocking(move || crate::lan::share(&app, &peer_id, &video_ids, collection_id))
         .await
         .map_err(|e| AppError::Other(e.to_string()))?
 }
