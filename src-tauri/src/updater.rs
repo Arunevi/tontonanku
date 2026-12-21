@@ -76,7 +76,6 @@ pub fn pick_asset<'a>(names: &[&'a str], os: &str, arch: &str) -> Option<&'a str
     })
 }
 
-#[cfg(not(target_os = "android"))]
 use crate::net::curl;
 
 /// Android tidak punya `curl`; Python dari APK (yang dipakai yt-dlp) membaca API GitHub.
@@ -341,14 +340,11 @@ pub async fn install(app: &AppHandle) -> AppResult<()> {
 /// Membuka halaman rilis di peramban.
 pub fn open_release_page(app: &AppHandle) -> AppResult<()> {
     let url = format!("https://github.com/{REPO}/releases/latest");
-    #[cfg(target_os = "android")]
-    {
+    if cfg!(target_os = "android") {
         use tauri_plugin_shell::ShellExt;
         #[allow(deprecated)]
         return app.shell().open(url, None).map_err(|e| AppError::Other(e.to_string()));
     }
-    #[cfg(not(target_os = "android"))]
-    let _ = app;
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
