@@ -5,7 +5,9 @@ import { errorTitle, toAppError } from "./format";
 import type {
   Collection,
   DownloadJob,
+  EnqueueResult,
   ImportProgress,
+  NetStatus,
   InviteNotice,
   OfferNotice,
   Peer,
@@ -117,6 +119,10 @@ class AppStore {
   party = $state<Party | null>(null);
   /** Jumlah video baru di semua langganan (untuk lencana di menu). */
   subscriptionNew = $state(0);
+  /** Wi-Fi yang sedang dipakai dan apakah unduhan boleh berjalan di sana. */
+  network = $state<NetStatus | null>(null);
+  /** Tanya "tetap unduh?" setelah menambah unduhan di Wi-Fi bukan pilihan. */
+  wifiPrompt = $state<{ ids: string[]; ssid: string | null } | null>(null);
 
   activeDownloads = $derived(
     this.downloads.filter((j) => j.status === "running" || j.status === "processing" || j.status === "queued").length,
@@ -178,6 +184,18 @@ class AppStore {
     });
     await api.onUpdateProgress((p) => (this.updateProgress = p));
     this.tools = await api.toolsStatus().catch(() => null);
+    this.network = await api.wifiStatus().catch(() => null);
+    await api.onNetworkStatus((s) => {
+      const before = this.network;
+      this.network = s;
+      const paused = this.downloads.filter((j) => j.status === "paused").length;
+      if (before?.allowed && !s.allowed && paused) {
+        this.toast(
+          { tone: "info", title: "Unduhan dijeda", message: `Wi-Fi "${s.ssid ?? "ini"}" bukan pilihan. Lanjut sendiri di Wi-Fi pilihan, atau lanjutkan manual di halaman Unduh.` },
+          8000,
+        );
+      }
+    });
     if (this.tools && !this.tools.ready) this.installTools();
     this.refreshSubtitleJobs();
     this.checkUpdateQuietly();
@@ -500,6 +518,21 @@ class AppStore {
     const [collections, channels] = await Promise.all([api.listCollections(), api.listChannels()]);
     this.collections = collections;
     this.channels = channels;
+  }
+
+  /** Dipanggil setelah menambah unduhan: tanya dulu bila langsung dijeda karena Wi-Fi. */
+  afterEnqueue(res: EnqueueResult) {
+    if (!res.paused) return;
+    const ids = res.added.map((j) => j.id);
+    this.wifiPrompt = { ids, ssid: res.network?.ssid ?? null };
+  }
+
+  async resumeDownloads(ids: string[]) {
+    try {
+      await api.resumeDownloads(ids);
+    } catch (e) {
+      this.error(e, "Gagal melanjutkan unduhan");
+    }
   }
 
   bumpLibrary() {

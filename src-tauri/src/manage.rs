@@ -101,7 +101,7 @@ pub fn rename_video(app: &AppHandle, id: &str, title: &str, rename_files: bool) 
             j.video_id == id
                 && matches!(
                     j.status,
-                    crate::downloader::JobStatus::Queued | crate::downloader::JobStatus::Running | crate::downloader::JobStatus::Processing
+                    crate::downloader::JobStatus::Queued | crate::downloader::JobStatus::Paused | crate::downloader::JobStatus::Running | crate::downloader::JobStatus::Processing
                 )
         });
         if busy {
@@ -551,7 +551,7 @@ fn active_video_ids(st: &AppState) -> Vec<String> {
     st.downloads
         .list()
         .into_iter()
-        .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running | JobStatus::Processing))
+        .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Paused | JobStatus::Running | JobStatus::Processing))
         .map(|j| j.video_id)
         .collect()
 }

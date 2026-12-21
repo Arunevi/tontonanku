@@ -4,6 +4,8 @@ import type {
   HostInfo,
   ImportProgress,
   ConvertProgress,
+  NetStatus,
+  WifiInfo,
   ImportResult,
   InviteNotice,
   LanStatus,
@@ -47,6 +49,12 @@ export interface Backend {
   listDownloads(): Promise<DownloadJob[]>;
   cancelDownload(id: string): Promise<void>;
   retryDownload(id: string): Promise<void>;
+  /** Lanjutkan unduhan yang dijeda walau Wi-Fi bukan pilihan (kosong = semua). */
+  resumeDownloads(ids: string[]): Promise<number>;
+  wifiInfo(): Promise<WifiInfo>;
+  wifiStatus(): Promise<NetStatus>;
+  wifiRequestPermission(): Promise<void>;
+  onNetworkStatus(cb: (s: NetStatus) => void): Promise<Unlisten>;
   clearFinishedDownloads(): Promise<void>;
   listVideos(query: VideoQuery): Promise<Video[]>;
   getVideo(id: string): Promise<Video>;
@@ -162,6 +170,11 @@ async function createTauriBackend(): Promise<Backend> {
     listDownloads: () => invoke("list_downloads"),
     cancelDownload: (id) => invoke("cancel_download", { id }),
     retryDownload: (id) => invoke("retry_download", { id }),
+    resumeDownloads: (ids) => invoke("resume_downloads", { ids }),
+    wifiInfo: () => invoke("wifi_info"),
+    wifiStatus: () => invoke("wifi_status"),
+    wifiRequestPermission: () => invoke("wifi_request_permission"),
+    onNetworkStatus: (cb) => listen<NetStatus>("network://status", (e) => cb(e.payload)),
     clearFinishedDownloads: () => invoke("clear_finished_downloads"),
     listVideos: (query) => invoke("list_videos", { query }),
     getVideo: (id) => invoke("get_video", { id }),

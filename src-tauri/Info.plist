@@ -5,6 +5,11 @@
   <!-- macOS 15+: izin mencari perangkat lain di jaringan lokal (nonton bareng, kirim video). -->
   <key>NSLocalNetworkUsageDescription</key>
   <string>TontonanKu mencari perangkat lain di jaringan yang sama untuk nonton bareng dan mengirim video.</string>
+  <!-- macOS hanya memberi nama Wi-Fi ke aplikasi yang diberi izin lokasi (unduh hanya di Wi-Fi pilihan). -->
+  <key>NSLocationUsageDescription</key>
+  <string>TontonanKu membaca nama Wi-Fi yang sedang dipakai supaya unduhan hanya berjalan di Wi-Fi pilihanmu. Lokasimu tidak disimpan atau dikirim.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>TontonanKu membaca nama Wi-Fi yang sedang dipakai supaya unduhan hanya berjalan di Wi-Fi pilihanmu. Lokasimu tidak disimpan atau dikirim.</string>
   <!-- Video nonton bareng diputar langsung dari perangkat lain lewat http di jaringan lokal. -->
   <key>NSAppTransportSecurity</key>
   <dict>

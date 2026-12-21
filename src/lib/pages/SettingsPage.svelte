@@ -4,11 +4,19 @@
   import { api, isTauri } from "../api";
   import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
-  import type { Quality, ToolInfo } from "../types";
+  import type { Quality, ToolInfo, WifiInfo } from "../types";
   import Segmented from "../components/Segmented.svelte";
   import ToolsSetup from "../components/ToolsSetup.svelte";
 
   let tools = $state<ToolInfo | null>(null);
+  let wifi = $state<WifiInfo | null>(null);
+  let wifiLoading = $state(false);
+  /** Wi-Fi pilihan, ditambah yang tersimpan; yang pernah dipilih tetap tampil walau tidak tersimpan lagi. */
+  const wifiNames = $derived.by(() => {
+    const names = [...(wifi?.saved ?? [])];
+    for (const n of s.wifiAllowed ?? []) if (!names.includes(n)) names.push(n);
+    return names;
+  });
   let updating = $state(false);
   let updateMessage = $state<{ ok: boolean; text: string } | null>(null);
 
@@ -17,7 +25,35 @@
 
   onMount(async () => {
     tools = await api.toolInfo().catch(() => null);
+    await loadWifi();
   });
+
+  async function loadWifi() {
+    wifiLoading = true;
+    wifi = await api.wifiInfo().catch(() => null);
+    wifiLoading = false;
+  }
+
+  // Status Wi-Fi berubah (pindah jaringan, izin lokasi diberikan): muat ulang daftar.
+  let lastNet = "";
+  $effect(() => {
+    const n = store.network;
+    const key = n ? `${n.state}|${n.ssid}` : "";
+    if (key && lastNet && key !== lastNet) loadWifi();
+    lastNet = key;
+  });
+
+  async function toggleWifi(name: string, on: boolean) {
+    const list = (s.wifiAllowed ?? []).filter((n) => n !== name);
+    if (on) list.push(name);
+    await store.saveSettings({ wifiAllowed: list });
+    setTimeout(loadWifi, 600);
+  }
+
+  async function askPermission() {
+    await api.wifiRequestPermission().catch(() => {});
+    setTimeout(loadWifi, 3000);
+  }
 
   // Muat ulang versi yt-dlp setelah alat selesai diunduh.
   $effect(() => {
@@ -102,6 +138,70 @@
         />
         <span class="grid size-9 place-items-center rounded-lg bg-sunken font-display text-sm font-bold tabular-nums">{s.maxParallel}</span>
       </div>
+    </div>
+  </section>
+
+
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Wi-Fi untuk mengunduh</h2>
+    <div class="px-6 py-5">
+      <div class="flex items-start gap-6">
+        {@render row(
+          "Unduh hanya di Wi-Fi pilihan",
+          "Centang Wi-Fi yang boleh dipakai mengunduh. Bila tidak ada yang dicentang, semua jaringan boleh. Di Wi-Fi lain, semua unduhan termasuk langganan dijeda sampai kamu lanjutkan manual, dan langsung lanjut saat kembali ke Wi-Fi pilihan.",
+        )}
+        <button class="btn-ghost h-9 shrink-0 px-3 text-xs text-muted" onclick={loadWifi} disabled={wifiLoading}>
+          <RefreshCw class="size-3.5 {wifiLoading ? 'animate-spin' : ''}" /> Muat ulang
+        </button>
+      </div>
+
+      {#if wifi}
+        {const st = $derived(wifi.status)}
+        <p class="mt-4 flex items-center gap-2 text-[13px]">
+          {#if st.state === "wifi"}
+            <Wifi class="size-4 {st.allowed ? 'text-emerald-500' : 'text-sky-500'}" />
+            Sekarang memakai <span class="font-semibold">"{st.ssid}"</span>
+            <span class="text-muted">· {!st.restricted ? "semua jaringan boleh" : st.allowed ? "unduhan berjalan" : "unduhan dijeda"}</span>
+          {:else if st.state === "none"}
+            <WifiOff class="size-4 text-muted" /> Tidak memakai Wi-Fi <span class="text-muted">· unduhan tidak dijeda</span>
+          {:else if st.state === "permission"}
+            <CircleAlert class="size-4 text-amber-500" /> Nama Wi-Fi belum bisa dibaca
+          {:else}
+            <CircleAlert class="size-4 text-muted" /> Nama Wi-Fi tidak terbaca <span class="text-muted">· unduhan tidak dijeda</span>
+          {/if}
+        </p>
+        {#if st.state === "permission"}
+          <div class="mt-3 rounded-xl bg-amber-500/10 p-3 text-[13px]">
+            {#if wifi.platform === "mac"}
+              macOS hanya memberi tahu nama Wi-Fi ke aplikasi yang diizinkan memakai Lokasi. Lokasimu tidak disimpan atau dikirim. Sampai izin diberikan, unduhan tidak dijeda.
+            {:else}
+              Windows hanya memberi tahu nama Wi-Fi bila akses lokasi untuk aplikasi desktop dinyalakan (Pengaturan → Privasi & keamanan → Lokasi). Sampai itu dinyalakan, unduhan tidak dijeda.
+            {/if}
+            <button class="btn-soft mt-3 h-8 px-3 text-xs" onclick={askPermission}>
+              {wifi.platform === "mac" ? "Izinkan akses lokasi" : "Buka pengaturan lokasi"}
+            </button>
+          </div>
+        {/if}
+
+        {#if wifiNames.length}
+          <ul class="mt-4 grid grid-cols-2 gap-2">
+            {#each wifiNames as name (name)}
+              {const on = $derived((s.wifiAllowed ?? []).includes(name))}
+              <li>
+                <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm {on ? 'border-accent/50 bg-accent-soft' : 'border-line'}">
+                  <input type="checkbox" checked={on} onchange={(e) => toggleWifi(name, e.currentTarget.checked)} class="accent-[var(--accent)]" />
+                  <span class="min-w-0 flex-1 truncate" title={name}>{name}</span>
+                  {#if wifi.status.ssid === name}<span class="shrink-0 rounded-md bg-fg/5 px-1.5 py-0.5 text-[10px] font-semibold text-muted">Sekarang</span>{/if}
+                </label>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="mt-4 text-[13px] text-muted">Belum ada Wi-Fi tersimpan yang terbaca di komputer ini.</p>
+        {/if}
+      {:else if wifiLoading}
+        <p class="mt-4 flex items-center gap-2 text-[13px] text-muted"><LoaderCircle class="size-4 animate-spin" /> Membaca Wi-Fi…</p>
+      {/if}
     </div>
   </section>
 

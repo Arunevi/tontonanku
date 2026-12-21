@@ -175,7 +175,10 @@ pub fn start_worker(app: &AppHandle) {
         // Beri waktu aplikasi selesai dimuat dulu.
         tokio::time::sleep(Duration::from_secs(20)).await;
         loop {
-            run_pending(&app).await;
+            // Coba ulang otomatis hanya di Wi-Fi pilihan (tombol manual tetap jalan).
+            if crate::wifi::downloads_allowed() {
+                run_pending(&app).await;
+            }
             tokio::time::sleep(TICK).await;
         }
     });

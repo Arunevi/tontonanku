@@ -30,6 +30,13 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tiny_http = "0.12"
 
+# Membaca nama Wi-Fi (unduh hanya di Wi-Fi pilihan).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSOrderedSet"] }
+objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWWiFiClient", "CWInterface", "CWConfiguration", "CWNetworkProfile"] }
+objc2-core-location = { version = "0.3", default-features = false, features = ["std", "CLLocationManager"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -311,6 +311,7 @@
         [{ id: video.id, title: video.title, url: video.sourceUrl, duration: video.duration }],
         [label as Quality],
       );
+      store.afterEnqueue(res);
       if (res.added.length) {
         store.toast({ tone: "success", title: `Mengunduh ${qualityLabel(label)}`, message: "Bisa dipilih di sini setelah selesai." });
       } else {
