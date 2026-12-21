@@ -320,7 +320,15 @@ pub struct WifiInfo {
 pub fn info(app: &AppHandle) -> WifiInfo {
     let reading = current();
     let list = app.state::<AppState>().settings().wifi_allowed;
-    let platform = if cfg!(target_os = "macos") { "mac" } else if cfg!(windows) { "windows" } else { "linux" };
+    let platform = if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "linux"
+    };
     WifiInfo { status: evaluate(&reading, &list), saved: saved_networks(), platform: platform.into() }
 }
 

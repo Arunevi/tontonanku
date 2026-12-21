@@ -105,12 +105,93 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  android:
+    name: Build Android (arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: aarch64-linux-android
+          cache-on-failure: true
+
+      - name: Pasang dependensi
+        run: npm ci
+
+      # Kunci tanda tangan rilis dari GitHub Secrets (bila sudah diisi). Tanpa kunci ini,
+      # APK ditandatangani kunci debug: bisa dipasang untuk dicoba, tapi versi berikutnya
+      # perlu copot pasang dulu karena kuncinya berbeda di tiap build.
+      - name: Siapkan kunci tanda tangan
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "TONTONANKU_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Memakai kunci rilis dari GitHub Secrets."
+          else
+            echo "Belum ada kunci rilis; APK ditandatangani kunci debug."
+          fi
+
+      - name: Build APK
+        env:
+          TONTONANKU_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TONTONANKU_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          TONTONANKU_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # NDK bawaan runner GitHub (variabel lingkungan mesin, bukan konteks workflow).
+          export NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK_HOME"
+          npm run tauri android build -- --ci --apk --target aarch64 --split-per-abi
+
+      - name: Beri nama APK
+        run: |
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*arm64*release*.apk' | head -1)
+          test -n "$APK"
+          mkdir -p out
+          cp "$APK" "out/TontonanKu_${VERSION}_android-arm64.apk"
+          ls -l out/
+          # Pastikan alat pengunduh dan aplikasinya ada di APK, dan pustakanya diekstrak saat dipasang.
+          unzip -l "$APK" | grep 'lib/arm64-v8a/' | awk '{print $1, $4}'
+          for so in libtontonanku_lib.so libpython.so libpython.zip.so libqjs.so libffmpeg.so libffmpeg.zip.so libffprobe.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$so" || { echo "::error::$so tidak ada di APK"; exit 1; }
+          done
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'extractNativeLibs|minSdkVersion|targetSdkVersion|versionName|uses-permission' -A1 | grep -E 'extractNativeLibs|SdkVersion|versionName|name=' || true
+
+      - name: Unggah hasil build
+        uses: actions/upload-artifact@v7
+        with:
+          name: TontonanKu-android-arm64
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
   # Rilis diterbitkan otomatis saat push ke main jika versi di tauri.conf.json
   # belum punya tag (mis. naikkan versi ke 0.2.0 → rilis v0.2.0), atau saat tag v* di-push.
   release:
     name: Terbitkan GitHub Release
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -151,7 +232,7 @@ jobs:
       # Artifact menyimpan subfolder bundle (dmg/, nsis/), jadi cari berkas di semua subfolder.
       - name: Daftar berkas rilis
         if: steps.tag.outputs.tag != ''
-        run: find dist -type f \( -name '*.dmg' -o -name '*-setup.exe' \) -exec ls -l {} \;
+        run: find dist -type f \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.apk' \) -exec ls -l {} \;
 
       - uses: softprops/action-gh-release@v3
         if: steps.tag.outputs.tag != ''
@@ -163,14 +244,17 @@ jobs:
           files: |
             dist/**/*.dmg
             dist/**/*-setup.exe
+            dist/**/*.apk
           generate_release_notes: true
           body: |
             Unduh sesuai perangkatmu:
             - **aarch64.dmg** → Mac Apple Silicon (M1/M2/M3/M4)
             - **x64.dmg** → Mac Intel
             - **x64-setup.exe** → Windows 10/11 (64-bit)
+            - **android-arm64.apk** → HP Android 7.0 ke atas (hampir semua HP sejak 2017)
 
-            Saat pertama dibuka, aplikasi mengunduh alat pengunduh (yt-dlp, ffmpeg, Deno), sekitar 130 MB, sekali saja.
+            Saat pertama dibuka, aplikasi desktop mengunduh alat pengunduh (yt-dlp, ffmpeg, Deno), sekitar 130 MB, sekali saja.
+            Di Android alat itu sudah ada di dalam APK.
             Versi yang punya menu **Pengaturan → Pembaruan aplikasi** bisa memperbarui langsung dari aplikasi.
 
             Aplikasi belum ditandatangani sertifikat. Di Mac, saat pertama dibuka: klik kanan → **Buka**,

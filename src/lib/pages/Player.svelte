@@ -891,7 +891,7 @@
 
 <div
   class={watch
-    ? "fixed inset-y-0 left-60 right-0 z-30 overflow-y-auto bg-bg text-fg"
+    ? "fixed inset-y-0 left-0 right-0 z-30 overflow-y-auto bg-bg text-fg md:left-60"
     : docked
         ? "fixed z-40 overflow-hidden rounded-xl bg-black text-white shadow-xl ring-1 ring-white/10"
         : "fixed inset-0 z-50 bg-black text-white"}
@@ -904,7 +904,7 @@
   {#if watch}
     <div data-tauri-drag-region class="sticky top-0 z-10 h-7 w-full bg-bg/80 backdrop-blur"></div>
   {/if}
-  <div class={watch ? "mx-auto grid max-w-[1700px] grid-cols-1 gap-8 px-8 pb-12 xl:grid-cols-[minmax(0,1fr)_380px]" : "contents"}>
+  <div class={watch ? "mx-auto grid max-w-[1700px] grid-cols-1 gap-8 px-3 pb-12 md:px-8 xl:grid-cols-[minmax(0,1fr)_380px]" : "contents"}>
     <div class={watch ? "min-w-0" : "contents"}>
       {#if watch}
         <div class="mb-4 flex items-center gap-2">
@@ -912,7 +912,7 @@
             <ArrowLeft class="size-4" /> Kembali
           </button>
           <button class="btn-soft ml-auto h-9" onclick={minimize} title="Perkecil ke menu kiri, tetap diputar">
-            <PanelLeftClose class="size-4" /> Perkecil ke menu
+            <PanelLeftClose class="size-4" /> {store.narrow ? "Perkecil" : "Perkecil ke menu"}
           </button>
         </div>
       {/if}
@@ -1399,7 +1399,7 @@
                 </button>
               {/if}
               {#if !video.remote}
-                <button class="btn-soft h-9" onclick={() => (store.sharing = video)} title="Kirim ke perangkat lain di jaringan yang sama">
+                <button class="btn-soft h-9" onclick={() => (store.sharing = { videos: [video] })} title="Kirim ke perangkat lain di jaringan yang sama">
                   <Send class="size-4" /> Kirim
                 </button>
                 <button class="btn-soft h-9 {video.favorite ? 'text-accent' : ''}" onclick={() => store.toggleFavorite(video)}>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, Laptop, LoaderCircle, Monitor, Moon, RefreshCw, Sun, Wifi, WifiOff } from "@lucide/svelte";
   import { onMount } from "svelte";
-  import { api, isTauri } from "../api";
+  import { api, isAndroid, isTauri } from "../api";
   import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
   import type { Quality, ToolInfo, WifiInfo } from "../types";
@@ -25,7 +25,7 @@
 
   onMount(async () => {
     tools = await api.toolInfo().catch(() => null);
-    await loadWifi();
+    if (!isAndroid) await loadWifi();
   });
 
   async function loadWifi() {
@@ -112,18 +112,20 @@
 <div class="mt-8 flex max-w-3xl flex-col gap-6">
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Unduhan</h2>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Folder penyimpanan", "Tempat video, thumbnail, dan subtitle disimpan.")}
-      <div class="flex w-[340px] gap-2">
+      <div class="flex w-full gap-2 md:w-[340px]">
         <input class="input h-10 truncate font-mono text-xs" value={s.downloadDir} readonly title={s.downloadDir} />
-        <button class="btn-soft h-10 shrink-0" onclick={pickFolder} disabled={!isTauri}><FolderOpen class="size-4" /> Pilih</button>
+        {#if !isAndroid}
+          <button class="btn-soft h-10 shrink-0" onclick={pickFolder} disabled={!isTauri}><FolderOpen class="size-4" /> Pilih</button>
+        {/if}
       </div>
     </div>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Kualitas default", "Dipakai saat menambahkan unduhan baru.")}
       <Segmented options={qualityOptions} value={s.defaultQuality} onchange={(q) => store.saveSettings({ defaultQuality: q })} size="sm" />
     </div>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Unduhan paralel", "Jumlah video yang diunduh bersamaan.")}
       <div class="flex w-56 items-center gap-4">
         <input
@@ -142,6 +144,7 @@
   </section>
 
 
+  {#if !isAndroid}
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Wi-Fi untuk mengunduh</h2>
     <div class="px-6 py-5">
@@ -184,7 +187,7 @@
         {/if}
 
         {#if wifiNames.length}
-          <ul class="mt-4 grid grid-cols-2 gap-2">
+          <ul class="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
             {#each wifiNames as name (name)}
               {const on = $derived((s.wifiAllowed ?? []).includes(name))}
               <li>
@@ -204,10 +207,11 @@
       {/if}
     </div>
   </section>
+  {/if}
 
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Tampilan</h2>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Tema", "Mode gelap cocok untuk menonton malam hari.")}
       <div class="flex gap-2">
         <button class={s.theme === "dark" ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => store.saveSettings({ theme: "dark" })}>
@@ -222,7 +226,7 @@
 
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Jaringan lokal</h2>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Berbagi di jaringan lokal", "Nonton bareng dan kirim video ke perangkat lain yang memakai TontonanKu di Wi-Fi atau jaringan yang sama.")}
       <div class="flex gap-2">
         <button class={s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => setLan(true)} disabled={!isTauri}>
@@ -233,9 +237,9 @@
         </button>
       </div>
     </div>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Nama perangkat", "Nama yang terlihat di perangkat lain.")}
-      <input class="input h-10 w-64" value={s.deviceName} maxlength="40" onchange={(e) => saveName(e.currentTarget.value)} aria-label="Nama perangkat" />
+      <input class="input h-10 w-full md:w-64" value={s.deviceName} maxlength="40" onchange={(e) => saveName(e.currentTarget.value)} aria-label="Nama perangkat" />
     </div>
     {#if s.lanEnabled}
       <div class="px-6 py-5">
@@ -267,7 +271,7 @@
     {#if store.tools && !store.tools.ready}
       <div class="px-6 py-5"><ToolsSetup /></div>
     {/if}
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Belum terpasang. Unduh alat pengunduh di atas.")}
       <button class="btn-soft" onclick={updateYtdlp} disabled={updating || !tools?.ytdlpVersion}>
         {#if updating}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<RefreshCw class="size-4" /> Perbarui yt-dlp{/if}
@@ -288,7 +292,7 @@
       {/each}
     </div>
     {#if store.tools?.ready}
-      <div class="flex items-center gap-6 px-6 py-5">
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
         {@render row("Unduh ulang alat", "Pakai bila yt-dlp, ffmpeg, atau Deno rusak atau terhapus.")}
         <button class="btn-soft shrink-0" onclick={() => store.installTools(true)} disabled={store.tools.installing || !isTauri}>
           {#if store.tools.installing}<LoaderCircle class="size-4 animate-spin" /> Mengunduh…{:else}<RefreshCw class="size-4" /> Unduh ulang{/if}
@@ -299,7 +303,7 @@
 
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Pembaruan aplikasi</h2>
-    <div class="flex items-center gap-6 px-6 py-5">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row(
         store.update?.available ? `Versi ${store.update.latest} tersedia` : `TontonanKu ${__APP_VERSION__}`,
         store.update

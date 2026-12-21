@@ -21,7 +21,7 @@
   import PartyDialog from "./lib/components/PartyDialog.svelte";
   import WifiPrompt from "./lib/components/WifiPrompt.svelte";
   import { initParty } from "./lib/party.svelte";
-  import { FileInput, LoaderCircle } from "@lucide/svelte";
+  import { FileInput, LoaderCircle, Menu } from "@lucide/svelte";
   import { formatBytes } from "./lib/format";
 
   // Video yang diseret ke koleksi di menu kiri dimasukkan ke koleksi itu.
@@ -66,7 +66,20 @@
     if (ready && location.hash.slice(1) !== store.route) history.replaceState(null, "", `#${store.route}`);
   });
 
+  // Pindah halaman di HP menutup laci menu.
+  $effect(() => {
+    void store.route;
+    void store.filter;
+    store.menuOpen = false;
+  });
+
   onMount(async () => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onMq = () => {
+      store.narrow = mq.matches;
+      if (!mq.matches) store.menuOpen = false;
+    };
+    mq.addEventListener("change", onMq);
     try {
       await initApi();
       await store.init();
@@ -90,10 +103,22 @@
 {:else if ready}
   <div class="flex h-full">
     <Sidebar />
+    {#if store.narrow && store.menuOpen}
+      <button class="fixed inset-0 z-[55] bg-black/50 backdrop-blur-sm" onclick={() => (store.menuOpen = false)} aria-label="Tutup menu"></button>
+    {/if}
     <main class="relative min-w-0 flex-1 overflow-y-auto">
-      <div data-tauri-drag-region class="sticky top-0 z-20 h-7 w-full"></div>
+      {#if store.narrow}
+        <!-- Bilah atas di HP: tombol menu dan nama aplikasi. -->
+        <div class="sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-line bg-bg/85 px-2 backdrop-blur-xl">
+          <button class="icon-btn size-11" onclick={() => (store.menuOpen = true)} aria-label="Buka menu"><Menu class="size-5" /></button>
+          <img src="/logo.svg" alt="" class="size-7 rounded-lg" />
+          <p class="font-display text-[16px] font-bold tracking-tight">TontonanKu</p>
+        </div>
+      {:else}
+        <div data-tauri-drag-region class="sticky top-0 z-20 h-7 w-full"></div>
+      {/if}
       {#key store.route}
-        <div class="animate-fade-up px-10 pb-16">
+        <div class="animate-fade-up px-4 pb-16 md:px-10">
           {#if store.route === "gallery"}
             <GalleryPage />
           {:else if store.route === "downloads"}
@@ -149,7 +174,7 @@
     <ImportDialog paths={store.importPaths} onclose={() => (store.importPaths = null)} />
   {/if}
   {#if store.sharing}
-    <ShareDialog video={store.sharing} onclose={() => (store.sharing = null)} />
+    <ShareDialog target={store.sharing} onclose={() => (store.sharing = null)} />
   {/if}
   {#if store.wifiPrompt}
     <WifiPrompt ids={store.wifiPrompt.ids} ssid={store.wifiPrompt.ssid} onclose={() => (store.wifiPrompt = null)} />
@@ -167,8 +192,16 @@
       </div>
     </div>
   {/if}
+  {#if store.narrow && store.player?.mode === "dock"}
+    <!-- HP: pemutar kecil melayang di pojok kanan bawah (tidak di menu kiri). -->
+    <div
+      id="player-dock"
+      class="pointer-events-none fixed bottom-3 right-3 z-30 w-56"
+      style="height: {store.dockHeight || (store.player.video.audioOnly ? 60 : 126)}px"
+    ></div>
+  {/if}
   {#if store.importProgress || transfers.length}
-    <div class="fixed bottom-5 right-5 z-[80] flex w-80 flex-col gap-2">
+    <div class="fixed bottom-5 right-5 z-[80] flex w-[calc(100vw-2.5rem)] max-w-80 flex-col gap-2">
       {#if store.importProgress}
         {const p = $derived(store.importProgress)}
         <div class="card p-3 shadow-card">
@@ -179,6 +212,9 @@
       {#each transfers as t (t.offerId)}
         <div class="card p-3 shadow-card">
           <p class="truncate text-sm font-medium">Menerima: {t.title}</p>
+          {#if (t.count ?? 1) > 1}
+            <p class="mt-0.5 truncate text-xs text-muted">Video {Math.max(1, t.index)} dari {t.count}{t.current ? ` · ${t.current}` : ""}</p>
+          {/if}
           <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-fg/10">
             <div class="h-full bg-accent transition-all" style="width: {t.total ? Math.min(100, (t.received / t.total) * 100) : 0}%"></div>
           </div>

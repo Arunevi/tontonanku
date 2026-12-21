@@ -522,9 +522,14 @@ export function createMockBackend(): Backend {
       running: settings.lanEnabled,
       deviceName: settings.deviceName,
       port: 47390,
-      peers: settings.lanEnabled ? [{ id: "p1", name: "Laptop Kantor", ip: "192.168.1.20", port: 47390, os: "windows" }] : [],
+      peers: settings.lanEnabled
+        ? [
+            { id: "p1", name: "Laptop Kantor", ip: "192.168.1.20", port: 47390, os: "windows", shareVersion: 2 },
+            { id: "p2", name: "HP Fajar", ip: "192.168.1.31", port: 47390, os: "android", shareVersion: 2 },
+          ]
+        : [],
     }),
-    lanShare: async () => (await delay(400), undefined),
+    lanShare: async (_peer, ids) => (await delay(400), { count: ids.length || 3, skipped: 0 }),
     lanAcceptOffer: async () => {},
     lanDeclineOffer: async () => {},
     partyStart: async () => ({ partyId: "mock", members: [], failed: [] }),

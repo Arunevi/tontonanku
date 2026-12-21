@@ -10,6 +10,7 @@ import type {
   InviteNotice,
   LanStatus,
   OfferNotice,
+  ShareResult,
   PartyControl,
   PartyState,
   Peer,
@@ -38,6 +39,8 @@ import type {
 } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+/** Aplikasi berjalan di Android (beberapa fitur desktop disembunyikan). */
+export const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
 type Unlisten = () => void;
 
@@ -128,7 +131,8 @@ export interface Backend {
 
   // Jaringan lokal
   lanStatus(): Promise<LanStatus>;
-  lanShare(peerId: string, videoId: string): Promise<void>;
+  /** Kirim beberapa video, atau satu koleksi utuh (`collectionId`). */
+  lanShare(peerId: string, videoIds: string[], collectionId?: number | null): Promise<ShareResult>;
   lanAcceptOffer(offerId: string): Promise<void>;
   lanDeclineOffer(offerId: string): Promise<void>;
   partyStart(videoId: string, peerIds: string[], position: number, paused: boolean): Promise<HostInfo>;
@@ -260,7 +264,7 @@ async function createTauriBackend(): Promise<Backend> {
     onSubscriptionsChanged: (cb) => listen("subscriptions://changed", () => cb()),
 
     lanStatus: () => invoke("lan_status"),
-    lanShare: (peerId, videoId) => invoke("lan_share", { peerId, videoId }),
+    lanShare: (peerId, videoIds, collectionId = null) => invoke("lan_share", { peerId, videoIds, collectionId }),
     lanAcceptOffer: (offerId) => invoke("lan_accept_offer", { offerId }),
     lanDeclineOffer: (offerId) => invoke("lan_decline_offer", { offerId }),
     partyStart: (videoId, peerIds, position, paused) => invoke("party_start", { videoId, peerIds, position, paused }),

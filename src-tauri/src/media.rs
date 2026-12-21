@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::CommandEvent;
-use tauri_plugin_shell::ShellExt;
 
 use crate::db::{Subtitle, Video};
 use crate::error::{AppError, AppResult};
@@ -40,8 +39,7 @@ pub fn needs_conversion(path: &Path) -> bool {
 }
 
 fn tool_cmd(app: &AppHandle, tool: Tool) -> AppResult<tauri_plugin_shell::process::Command> {
-    let exe = tools::path(tool).ok_or_else(|| tools::missing_error(tool))?;
-    Ok(app.shell().command(exe))
+    tools::command(app, tool)
 }
 
 /// Hasil `ffprobe -show_format -show_streams` dalam JSON.
@@ -236,7 +234,15 @@ pub async fn convert(
     on_progress: &(dyn Fn(f64, bool) + Sync),
 ) -> AppResult<Converted> {
     let info = probe(app, src).await?;
-    let os = if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" };
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "linux"
+    };
     let p = plan(&info, os);
     if p.video.is_none() && p.audio.is_none() {
         return Err(AppError::Other("berkas tidak berisi gambar atau suara yang bisa dibaca".into()));

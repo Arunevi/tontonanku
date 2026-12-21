@@ -2,6 +2,7 @@
   import { CircleAlert, CircleCheck, Circle, LoaderCircle, RotateCcw, Wrench } from "@lucide/svelte";
   import { formatBytes } from "../format";
   import { store } from "../store.svelte";
+  import { isAndroid } from "../api";
 
   /** `compact` dipakai sebagai kartu di halaman Unduh/Pengaturan; selain itu sebagai isi dialog. */
   let { compact = false }: { compact?: boolean } = $props();
@@ -26,7 +27,11 @@
     <div class="min-w-0 flex-1">
       <p class="text-sm font-semibold">{installing ? "Menyiapkan alat pengunduh…" : "Alat pengunduh belum lengkap"}</p>
       <p class="mt-0.5 text-[13px] text-muted">
-        Supaya penginstal kecil, yt-dlp, ffmpeg, dan Deno diunduh sekali saat pertama dibuka (sekitar 130 MB). Video yang sudah ada tetap bisa ditonton tanpa alat ini.
+        {#if isAndroid}
+          yt-dlp, ffmpeg, dan QuickJS sudah ada di dalam aplikasi dan sedang disiapkan. Ini hanya lama saat pertama dibuka.
+        {:else}
+          Supaya penginstal kecil, yt-dlp, ffmpeg, dan Deno diunduh sekali saat pertama dibuka (sekitar 130 MB). Video yang sudah ada tetap bisa ditonton tanpa alat ini.
+        {/if}
       </p>
     </div>
   </div>
@@ -73,7 +78,7 @@
     <div class="mt-4 flex justify-end">
       <button class="btn-primary h-9" onclick={() => store.installTools()}>
         <RotateCcw class="size-4" />
-        {store.toolsError ? "Coba lagi" : "Unduh alat"}
+        {store.toolsError ? "Coba lagi" : isAndroid ? "Siapkan alat" : "Unduh alat"}
       </button>
     </div>
   {/if}

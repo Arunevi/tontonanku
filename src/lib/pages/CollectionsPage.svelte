@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Clapperboard, FolderInput, Pencil, Plus, Trash2, X } from "@lucide/svelte";
+  import { Check, Clapperboard, FolderInput, Pencil, Plus, Send, Trash2, X } from "@lucide/svelte";
   import { api } from "../api";
   import { childrenOf, descendantIds, flattenTree } from "../collections";
   import { store } from "../store.svelte";
@@ -14,6 +14,20 @@
   let newParent = $state<number | null>(null);
   let moving = $state<Collection | null>(null);
   let moveTarget = $state<number | null>(null);
+
+  /** Kirim koleksi utuh (beserta subkoleksi) ke perangkat lain. */
+  async function share(c: Collection) {
+    try {
+      const videos = await api.listVideos({ ...store.filter, search: "", channel: null, favoritesOnly: false, collectionId: c.id, sort: "manual" });
+      if (!videos.length) {
+        store.toast({ tone: "info", title: "Koleksi ini masih kosong" });
+        return;
+      }
+      store.sharing = { videos, collection: c };
+    } catch (e) {
+      store.error(e);
+    }
+  }
 
   // Halaman ini menampilkan koleksi teratas; subkoleksi dibuka lewat menu kiri.
   const topLevel = $derived(childrenOf(store.collections, null));
@@ -143,6 +157,12 @@
               moveTarget = c.parentId;
             }}
             aria-label="Pindahkan ke koleksi lain"><FolderInput class="size-3.5" /></button
+          >
+          <button
+            class="icon-btn size-8 bg-black/60 text-white hover:bg-black/80 hover:text-white"
+            onclick={() => share(c)}
+            aria-label="Kirim koleksi ke perangkat lain"
+            title="Kirim ke perangkat lain"><Send class="size-3.5" /></button
           >
           <button class="icon-btn size-8 bg-black/60 text-white hover:bg-accent hover:text-white" onclick={() => (deleting = c)} aria-label="Hapus koleksi">
             <Trash2 class="size-3.5" />

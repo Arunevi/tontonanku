@@ -70,6 +70,7 @@ pub fn pick_asset<'a>(names: &[&'a str], os: &str, arch: &str) -> Option<&'a str
         match os {
             "macos" => lower.ends_with(".dmg") && lower.contains(arch_tag),
             "windows" => lower.ends_with("-setup.exe") && lower.contains(arch_tag),
+            "android" => lower.ends_with(".apk") && (lower.contains("arm64") || lower.contains("aarch64") || lower.contains("universal")),
             _ => false,
         }
     })
@@ -77,6 +78,41 @@ pub fn pick_asset<'a>(names: &[&'a str], os: &str, arch: &str) -> Option<&'a str
 
 use crate::net::curl;
 
+/// Android tidak punya `curl`; Python dari APK (yang dipakai yt-dlp) membaca API GitHub.
+#[cfg(target_os = "android")]
+fn fetch_latest() -> AppResult<serde_json::Value> {
+    const SCRIPT: &str = r#"
+import sys, urllib.request, urllib.error
+req = urllib.request.Request(sys.argv[1], headers={"Accept": "application/vnd.github+json", "User-Agent": "TontonanKu-updater"})
+try:
+    sys.stdout.buffer.write(urllib.request.urlopen(req, timeout=20).read())
+except urllib.error.HTTPError as e:
+    sys.stderr.write(str(e.code)); sys.exit(2)
+except Exception as e:
+    sys.stderr.write("connect " + str(e)); sys.exit(1)
+"#;
+    let python = crate::tools::android::python()
+        .filter(|_| crate::tools::android::ready())
+        .ok_or_else(|| AppError::Other("Alat pengunduh masih disiapkan. Coba periksa pembaruan sebentar lagi.".into()))?;
+    let out = std::process::Command::new(python)
+        .envs(crate::tools::android::env())
+        .args(["-c", SCRIPT, &format!("https://api.github.com/repos/{REPO}/releases/latest")])
+        .output()
+        .map_err(|e| AppError::Other(format!("Tidak bisa memeriksa pembaruan: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        return Err(AppError::Other(if err.contains("404") {
+            "Belum ada rilis yang diterbitkan.".into()
+        } else if err.contains("connect") {
+            "Tidak bisa terhubung ke GitHub. Periksa koneksi internet.".into()
+        } else {
+            "Gagal memeriksa pembaruan dari GitHub.".into()
+        }));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|_| AppError::Other("Jawaban GitHub tidak bisa dibaca.".into()))
+}
+
+#[cfg(not(target_os = "android"))]
 fn fetch_latest() -> AppResult<serde_json::Value> {
     let out = curl()
         .args([
@@ -109,6 +145,8 @@ fn os_name() -> &'static str {
         "macos"
     } else if cfg!(windows) {
         "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
     } else {
         "linux"
     }
@@ -124,6 +162,8 @@ fn info_from(app: &AppHandle, release: &serde_json::Value) -> (UpdateInfo, Optio
     let download_url = asset
         .and_then(|a| a["browser_download_url"].as_str())
         .filter(|u| u.starts_with(&format!("https://github.com/{REPO}/releases/download/")))
+        // Android: APK baru dipasang lewat halaman rilis (pemasang paket bawaan Android).
+        .filter(|_| !cfg!(target_os = "android"))
         .map(String::from);
     let available = latest.as_deref().map(|l| is_newer(l, &current)).unwrap_or(false);
     (
@@ -298,8 +338,13 @@ pub async fn install(app: &AppHandle) -> AppResult<()> {
 }
 
 /// Membuka halaman rilis di peramban.
-pub fn open_release_page() -> AppResult<()> {
+pub fn open_release_page(app: &AppHandle) -> AppResult<()> {
     let url = format!("https://github.com/{REPO}/releases/latest");
+    if cfg!(target_os = "android") {
+        use tauri_plugin_shell::ShellExt;
+        #[allow(deprecated)]
+        return app.shell().open(url, None).map_err(|e| AppError::Other(e.to_string()));
+    }
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
@@ -336,5 +381,7 @@ mod tests {
         assert_eq!(pick_asset(&names, "macos", "x86_64"), Some("TontonanKu_0.2.0_x64.dmg"));
         assert_eq!(pick_asset(&names, "windows", "x86_64"), Some("TontonanKu_0.2.0_x64-setup.exe"));
         assert_eq!(pick_asset(&names, "linux", "x86_64"), None);
+        let names = ["TontonanKu_0.2.8_aarch64.dmg", "TontonanKu_0.2.8_android-arm64.apk"];
+        assert_eq!(pick_asset(&names, "android", "aarch64"), Some("TontonanKu_0.2.8_android-arm64.apk"));
     }
 }

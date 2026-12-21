@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Tv, X } from "@lucide/svelte";
+  import { ArrowDownWideNarrow, CheckCheck, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Send, SquareCheckBig, Tv, X } from "@lucide/svelte";
   import { childrenOf, descendantIds, pathOf } from "../collections";
   import Modal from "../components/Modal.svelte";
-  import { api } from "../api";
+  import { api, isAndroid } from "../api";
   import { formatDuration } from "../format";
   import { store } from "../store.svelte";
   import type { SortBy, Video } from "../types";
@@ -13,6 +13,27 @@
   import DeleteDialog from "../components/DeleteDialog.svelte";
 
   let videos = $state<Video[]>([]);
+  /** Mode pilih banyak video (untuk dikirim ke perangkat lain). */
+  let selecting = $state(false);
+  let picked = $state<Set<string>>(new Set());
+  const pickedVideos = $derived(videos.filter((v) => picked.has(v.id)));
+
+  function togglePick(id: string) {
+    const next = new Set(picked);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    picked = next;
+  }
+
+  function stopSelecting() {
+    selecting = false;
+    picked = new Set();
+  }
+
+  function shareCollection() {
+    if (!collection) return;
+    store.sharing = { videos, collection };
+  }
   let loading = $state(true);
   let collecting = $state<Video | null>(null);
   let deleting = $state<Video | null>(null);
@@ -172,7 +193,7 @@
   {const hv = $derived(hero.video)}
   {const resume = $derived(hero.kind === "resume")}
   <section
-    class="group/hero relative -mx-10 -mt-7 mb-10 h-[380px] overflow-hidden"
+    class="group/hero relative -mx-4 -mt-7 mb-10 h-[320px] overflow-hidden md:-mx-10 md:h-[380px]"
     onmouseenter={() => (heroHover = true)}
     onmouseleave={() => (heroHover = false)}
     aria-roledescription="carousel"
@@ -193,7 +214,7 @@
     {/each}
     <div class="absolute inset-0 bg-gradient-to-r from-bg via-bg/80 to-bg/10"></div>
     <div class="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/30"></div>
-    <div class="relative flex h-full max-w-2xl flex-col justify-end px-10 pb-12">
+    <div class="relative flex h-full max-w-2xl flex-col justify-end px-4 pb-10 md:px-10 md:pb-12">
       {#if collection}
         <nav class="flex flex-wrap items-center gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent" aria-label="Lokasi koleksi">
           <button class="hover:underline" onclick={() => (store.route = "collections")}>Koleksi</button>
@@ -232,7 +253,7 @@
           <div class="h-full rounded-full bg-accent" style="width: {(hv.lastPosition / hv.duration) * 100}%"></div>
         </div>
       {/if}
-      <div class="mt-6 flex gap-3">
+      <div class="mt-6 flex flex-wrap gap-3">
         <button class="btn-primary h-11 px-6" onclick={() => store.play(hv, videos, { resume })}>
           <Play class="size-4 fill-current" /> {resume ? "Lanjutkan" : "Putar"}
         </button>
@@ -242,6 +263,9 @@
           </button>
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
             <FolderPlus class="size-4" /> Subkoleksi
+          </button>
+          <button class="btn-soft h-11 px-5 backdrop-blur" onclick={shareCollection} title="Kirim seluruh koleksi ke perangkat lain di jaringan yang sama">
+            <Send class="size-4" /> Kirim koleksi
           </button>
         {:else}
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.toggleFavorite(hv)}>
@@ -281,7 +305,7 @@
   </section>
 {/if}
 
-<header class="flex items-end justify-between gap-6 {hero ? '' : 'pt-4'}">
+<header class="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 {hero ? '' : 'pt-4'}">
   {#if !(collection && hero)}
   <div>
     {#if collection}
@@ -302,11 +326,16 @@
   </div>
   {/if}
   {#if collection && !hero}
-    <button class="btn-soft ml-auto shrink-0" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
-      <FolderPlus class="size-4" /> Subkoleksi
-    </button>
+    <div class="ml-auto flex shrink-0 gap-2">
+      <button class="btn-soft" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
+        <FolderPlus class="size-4" /> Subkoleksi
+      </button>
+      <button class="btn-soft" onclick={shareCollection} disabled={!videos.length} title="Kirim seluruh koleksi ke perangkat lain di jaringan yang sama">
+        <Send class="size-4" /> Kirim koleksi
+      </button>
+    </div>
   {/if}
-  <div class="relative ml-auto w-80">
+  <div class="relative ml-auto w-full md:w-80">
     <Search class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
     <input
       bind:this={searchEl}
@@ -323,9 +352,11 @@
       <kbd class="absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-line px-1.5 text-[11px] text-muted">/</kbd>
     {/if}
   </div>
+  {#if !isAndroid}
   <button class="btn-soft shrink-0" onclick={() => store.pickAndImport()} title="Impor video atau audio dari komputer (bisa juga diseret ke jendela)">
     <FileInput class="size-4" /> Impor
   </button>
+  {/if}
 </header>
 
 <div class="mt-6 flex flex-wrap items-center gap-2">
@@ -353,10 +384,15 @@
       <Tv class="size-3.5" />{ch}
     </button>
   {/each}
-  {#if reorderable && videos.length > 1}
+  {#if videos.length}
+    <button class={selecting ? "chip-active" : "chip"} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
+      <SquareCheckBig class="size-3.5" /> {selecting ? "Selesai memilih" : "Pilih"}
+    </button>
+  {/if}
+  {#if reorderable && videos.length > 1 && !selecting}
     <span class="ml-auto hidden text-[11px] text-muted/80 lg:inline">Seret video untuk mengubah urutan atau memasukkannya ke koleksi di menu kiri</span>
   {/if}
-  <label class="relative {reorderable && videos.length > 1 ? 'ml-2' : 'ml-auto'} flex items-center">
+  <label class="relative {reorderable && videos.length > 1 && !selecting ? 'ml-2' : 'ml-auto'} flex items-center">
     <ArrowDownWideNarrow class="pointer-events-none absolute left-3 size-3.5 text-muted" />
     <select
       class="h-8 appearance-none rounded-full border border-line bg-surface pl-8 pr-4 text-xs font-medium text-fg outline-none"
@@ -410,9 +446,29 @@
         oncollect={() => (collecting = v)}
         ondelete={() => (deleting = v)}
         oninspect={() => (store.inspecting = v)}
-        {reorderable}
+        reorderable={reorderable && !selecting}
+        {selecting}
+        selected={picked.has(v.id)}
+        onselect={() => togglePick(v.id)}
       />
     {/each}
+  </div>
+{/if}
+
+{#if selecting}
+  <!-- Bilah aksi mode pilih. -->
+  <div class="sticky bottom-4 z-20 mx-auto mt-8 flex w-fit max-w-full flex-wrap items-center gap-2 rounded-2xl border border-line bg-elevated/95 p-2 pl-4 shadow-card backdrop-blur">
+    <span class="text-sm font-medium tabular-nums">{picked.size} dipilih</span>
+    <button
+      class="btn-ghost h-9"
+      onclick={() => (picked = picked.size === videos.length ? new Set() : new Set(videos.map((v) => v.id)))}
+    >
+      <CheckCheck class="size-4" /> {picked.size === videos.length ? "Kosongkan" : "Pilih semua"}
+    </button>
+    <button class="btn-primary h-9" disabled={!picked.size} onclick={() => (store.sharing = { videos: pickedVideos })}>
+      <Send class="size-4" /> Kirim ke perangkat lain
+    </button>
+    <button class="btn-ghost h-9" onclick={stopSelecting} aria-label="Batal memilih"><X class="size-4" /></button>
   </div>
 {/if}
 

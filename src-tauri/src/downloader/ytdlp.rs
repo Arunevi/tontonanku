@@ -99,34 +99,15 @@ impl<'de> Deserialize<'de> for Quality {
     }
 }
 
-/// Path yt-dlp yang dipakai aplikasi (diunduh saat pertama dibuka; lihat `tools`).
-/// `yt-dlp -U` memperbarui salinan ini di folder data aplikasi.
-pub fn ytdlp_path(_app: &tauri::AppHandle) -> Option<PathBuf> {
-    crate::tools::path(crate::tools::Tool::YtDlp)
-}
-
 /// Membuat perintah yt-dlp. Gagal bila alat belum diunduh.
 pub fn command(app: &tauri::AppHandle) -> Result<tauri_plugin_shell::process::Command, AppError> {
-    use tauri_plugin_shell::ShellExt;
-    let path = ytdlp_path(app).ok_or_else(|| crate::tools::missing_error(crate::tools::Tool::YtDlp))?;
-    Ok(app.shell().command(path))
+    crate::tools::command(app, crate::tools::Tool::YtDlp)
 }
 
 /// Argumen umum yang dipakai di setiap pemanggilan yt-dlp.
 fn common_args() -> Vec<String> {
-    use crate::tools::{path, Tool};
     let mut args = vec!["--no-colors".to_string(), "--no-warnings".to_string()];
-    if let Some(ffmpeg) = path(Tool::Ffmpeg) {
-        if let Some(dir) = ffmpeg.parent() {
-            args.push("--ffmpeg-location".into());
-            args.push(dir.to_string_lossy().into_owned());
-        }
-    }
-    if let Some(deno) = path(Tool::Deno) {
-        // YouTube kini butuh runtime JavaScript untuk memecahkan tantangan JS.
-        args.push("--js-runtimes".into());
-        args.push(format!("deno:{}", deno.to_string_lossy()));
-    }
+    args.extend(crate::tools::ytdlp_tool_args());
     args
 }
 
