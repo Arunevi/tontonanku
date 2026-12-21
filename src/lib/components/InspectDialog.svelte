@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Captions, Copy, FileText, FolderOpen, Image, LoaderCircle, Music, Trash2, Video as VideoIcon } from "@lucide/svelte";
   import { onMount } from "svelte";
-  import { api } from "../api";
+  import { api, isAndroid } from "../api";
   import { copyText } from "../clipboard";
   import { formatBytes, formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
@@ -93,7 +93,7 @@
 <Modal title="Detail berkas" {onclose} width="max-w-2xl">
   <div class="-mt-2 max-h-[70vh] overflow-y-auto pr-1">
     <p class="line-clamp-2 text-sm font-semibold">{video.title}</p>
-    <dl class="mt-3 grid grid-cols-3 gap-x-4 gap-y-3 rounded-2xl bg-sunken p-4">
+    <dl class="mt-3 grid grid-cols-2 gap-x-4 sm:grid-cols-3 gap-y-3 rounded-2xl bg-sunken p-4">
       {@render field("Kanal", video.channel || "—")}
       {@render field("Durasi", formatDuration(video.duration))}
       {@render field("Total di disk", data ? formatBytes(data.totalSize) : "…")}
@@ -126,9 +126,11 @@
                 <p class="truncate select-text text-[11px] text-muted" title={f.path}>{f.path}</p>
               </div>
               <span class="shrink-0 font-display text-sm font-bold tabular-nums">{formatBytes(f.size)}</span>
-              <button class="icon-btn size-8" onclick={() => reveal(f)} disabled={!f.exists} aria-label="Tampilkan di folder" title="Tampilkan di folder">
-                <FolderOpen class="size-4" />
-              </button>
+              {#if !isAndroid}
+                <button class="icon-btn size-8" onclick={() => reveal(f)} disabled={!f.exists} aria-label="Tampilkan di folder" title="Tampilkan di folder">
+                  <FolderOpen class="size-4" />
+                </button>
+              {/if}
               {#if media.length > 1}
                 <button class="icon-btn size-8 hover:text-accent" onclick={() => removeFile(f)} disabled={removing != null} aria-label="Hapus resolusi ini" title="Hapus resolusi ini">
                   {#if removing === f.label}<LoaderCircle class="size-4 animate-spin" />{:else}<Trash2 class="size-4" />{/if}
@@ -136,7 +138,7 @@
               {/if}
             </div>
             {#if f.exists}
-              <dl class="mt-3 grid grid-cols-4 gap-x-4 gap-y-2.5">
+              <dl class="mt-3 grid grid-cols-2 gap-x-4 sm:grid-cols-4 gap-y-2.5">
                 {@render field("Resolusi", f.video?.width ? `${f.video.width}×${f.video.height}` : "—")}
                 {@render field("Frame rate", f.video?.fps ? `${String(f.video.fps).replace(".", ",")} fps` : "—")}
                 {@render field("Bitrate total", kbps(f.bitrate))}
@@ -167,7 +169,7 @@
               <span class="w-36 shrink-0 font-medium">{f.kind === "subtitle" ? `Subtitle ${subtitleLabel(f.label)}` : f.label}</span>
               <span class="min-w-0 flex-1 truncate text-xs text-muted" title={f.path}>{f.path.split(/[\\/]/).pop()}</span>
               <span class="shrink-0 tabular-nums text-muted">{f.exists ? formatBytes(f.size) : "hilang"}</span>
-              <button class="icon-btn size-7" onclick={() => reveal(f)} disabled={!f.exists} aria-label="Tampilkan di folder"><FolderOpen class="size-3.5" /></button>
+              {#if !isAndroid}<button class="icon-btn size-7" onclick={() => reveal(f)} disabled={!f.exists} aria-label="Tampilkan di folder"><FolderOpen class="size-3.5" /></button>{/if}
             </div>
           {/each}
         </div>

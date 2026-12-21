@@ -183,11 +183,10 @@ pub fn import_id(name: &str, size: u64) -> String {
 }
 
 fn tool_cmd(app: &AppHandle, tool: crate::tools::Tool) -> AppResult<tauri_plugin_shell::process::Command> {
-    use tauri_plugin_shell::ShellExt;
-    let exe = crate::tools::path(tool).ok_or_else(|| {
-        AppError::Other("Alat pembaca video (ffmpeg) belum siap. Tunggu sampai penyiapan alat selesai, lalu coba lagi.".into())
-    })?;
-    Ok(app.shell().command(exe))
+    if crate::tools::path(tool).is_none() {
+        return Err(AppError::Other("Alat pembaca video (ffmpeg) belum siap. Tunggu sampai penyiapan alat selesai, lalu coba lagi.".into()));
+    }
+    crate::tools::command(app, tool)
 }
 
 /// Salin berkas tanpa menimpa: nama diberi akhiran (2), (3), … bila sudah ada.

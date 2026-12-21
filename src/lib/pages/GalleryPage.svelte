@@ -2,7 +2,7 @@
   import { ArrowDownWideNarrow, CheckCheck, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Send, SquareCheckBig, Tv, X } from "@lucide/svelte";
   import { childrenOf, descendantIds, pathOf } from "../collections";
   import Modal from "../components/Modal.svelte";
-  import { api } from "../api";
+  import { api, isAndroid } from "../api";
   import { formatDuration } from "../format";
   import { store } from "../store.svelte";
   import type { SortBy, Video } from "../types";
@@ -193,7 +193,7 @@
   {const hv = $derived(hero.video)}
   {const resume = $derived(hero.kind === "resume")}
   <section
-    class="group/hero relative -mx-10 -mt-7 mb-10 h-[380px] overflow-hidden"
+    class="group/hero relative -mx-4 -mt-7 mb-10 h-[320px] overflow-hidden md:-mx-10 md:h-[380px]"
     onmouseenter={() => (heroHover = true)}
     onmouseleave={() => (heroHover = false)}
     aria-roledescription="carousel"
@@ -214,7 +214,7 @@
     {/each}
     <div class="absolute inset-0 bg-gradient-to-r from-bg via-bg/80 to-bg/10"></div>
     <div class="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/30"></div>
-    <div class="relative flex h-full max-w-2xl flex-col justify-end px-10 pb-12">
+    <div class="relative flex h-full max-w-2xl flex-col justify-end px-4 pb-10 md:px-10 md:pb-12">
       {#if collection}
         <nav class="flex flex-wrap items-center gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent" aria-label="Lokasi koleksi">
           <button class="hover:underline" onclick={() => (store.route = "collections")}>Koleksi</button>
@@ -253,7 +253,7 @@
           <div class="h-full rounded-full bg-accent" style="width: {(hv.lastPosition / hv.duration) * 100}%"></div>
         </div>
       {/if}
-      <div class="mt-6 flex gap-3">
+      <div class="mt-6 flex flex-wrap gap-3">
         <button class="btn-primary h-11 px-6" onclick={() => store.play(hv, videos, { resume })}>
           <Play class="size-4 fill-current" /> {resume ? "Lanjutkan" : "Putar"}
         </button>
@@ -305,7 +305,7 @@
   </section>
 {/if}
 
-<header class="flex items-end justify-between gap-6 {hero ? '' : 'pt-4'}">
+<header class="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 {hero ? '' : 'pt-4'}">
   {#if !(collection && hero)}
   <div>
     {#if collection}
@@ -335,7 +335,7 @@
       </button>
     </div>
   {/if}
-  <div class="relative ml-auto w-80">
+  <div class="relative ml-auto w-full md:w-80">
     <Search class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
     <input
       bind:this={searchEl}
@@ -352,9 +352,11 @@
       <kbd class="absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-line px-1.5 text-[11px] text-muted">/</kbd>
     {/if}
   </div>
+  {#if !isAndroid}
   <button class="btn-soft shrink-0" onclick={() => store.pickAndImport()} title="Impor video atau audio dari komputer (bisa juga diseret ke jendela)">
     <FileInput class="size-4" /> Impor
   </button>
+  {/if}
 </header>
 
 <div class="mt-6 flex flex-wrap items-center gap-2">

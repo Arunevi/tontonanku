@@ -68,6 +68,9 @@ export interface GalleryFilter {
 
 class AppStore {
   route = $state<Route>("gallery");
+  /** Layar sempit (HP): menu kiri jadi laci yang dibuka dengan tombol menu. */
+  narrow = $state(typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches);
+  menuOpen = $state(false);
   settings = $state<Settings | null>(null);
   downloads = $state<DownloadJob[]>([]);
   collections = $state<Collection[]>([]);

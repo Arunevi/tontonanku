@@ -83,8 +83,15 @@
   const favActive = $derived(store.route === "gallery" && store.filter.favoritesOnly);
 </script>
 
-<aside class="relative flex w-60 shrink-0 flex-col border-r border-line bg-surface/60 backdrop-blur-xl">
-  <div data-tauri-drag-region class="h-10 shrink-0"></div>
+<aside
+  class="flex w-60 shrink-0 flex-col border-r border-line transition-transform duration-300 ease-out-soft
+    {store.narrow
+      ? `fixed inset-y-0 left-0 z-[60] w-72 max-w-[85vw] overflow-y-auto bg-surface shadow-2xl ${store.menuOpen ? 'translate-x-0' : '-translate-x-full'}`
+      : 'relative bg-surface/60 backdrop-blur-xl'}"
+  aria-hidden={store.narrow && !store.menuOpen}
+  inert={store.narrow && !store.menuOpen}
+>
+  <div data-tauri-drag-region class="{store.narrow ? 'h-4' : 'h-10'} shrink-0"></div>
   <div class="flex items-center gap-3 px-6 pb-6" data-tauri-drag-region>
     <img src="/logo.svg" alt="" class="size-9 rounded-xl shadow-[0_8px_24px_-8px_var(--accent)]" />
     <div class="leading-tight">
@@ -176,7 +183,7 @@
         </span>
       </button>
     {/if}
-    {#if store.player?.mode === "dock"}
+    {#if store.player?.mode === "dock" && !store.narrow}
       <!-- Tempat pemutar yang disimpan di menu (pemutarnya sendiri diposisikan di atas ruang ini). -->
       <div
         id="player-dock"

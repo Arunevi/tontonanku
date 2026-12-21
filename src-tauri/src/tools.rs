@@ -1,6 +1,11 @@
 //! Alat pengunduh (yt-dlp, ffmpeg, ffprobe, Deno) tidak dibawa di dalam
 //! penginstal supaya ukurannya kecil. Saat aplikasi pertama kali dibuka,
 //! alat diunduh dari rilis resminya di GitHub ke folder data aplikasi.
+//!
+//! Android berbeda: program hanya boleh dijalankan dari folder pustaka native
+//! milik APK, jadi alatnya dibawa di dalam APK (pustaka youtubedl-android:
+//! Python + yt-dlp, ffmpeg, ffprobe, QuickJS). `MainActivity` membuka arsipnya
+//! saat pertama dibuka lalu memberi tahu lokasinya lewat variabel lingkungan.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +48,7 @@ impl Tool {
             Tool::YtDlp => "yt-dlp (pengunduh video)",
             Tool::Ffmpeg => "ffmpeg (penggabung video dan audio)",
             Tool::Ffprobe => "ffprobe (pembaca detail berkas)",
+            Tool::Deno if cfg!(target_os = "android") => "QuickJS (dibutuhkan YouTube)",
             Tool::Deno => "Deno (dibutuhkan YouTube)",
         }
     }
@@ -129,8 +135,118 @@ fn legacy_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
+/// Alat di Android: dibawa APK, dibuka `MainActivity` saat pertama dibuka.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub mod android {
+    use std::path::PathBuf;
+
+    /// Lokasi yang diberikan `MainActivity` lewat variabel lingkungan.
+    pub struct Dirs {
+        /// Folder pustaka native APK (satu-satunya tempat program boleh dijalankan).
+        pub native: PathBuf,
+        /// Folder tempat arsip Python dan ffmpeg dibuka (noBackupFilesDir/youtubedl-android).
+        pub tools: PathBuf,
+        pub cache: PathBuf,
+    }
+
+    pub fn dirs() -> Option<Dirs> {
+        let get = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Some(Dirs { native: get("TONTONANKU_NATIVE_DIR")?, tools: get("TONTONANKU_TOOLS_DIR")?, cache: get("TONTONANKU_CACHE_DIR")? })
+    }
+
+    /// Arsip sudah dibuka dan alat siap dipakai.
+    pub fn ready() -> bool {
+        dirs().map(|d| d.tools.join("ttk-ready").is_file()).unwrap_or(false)
+    }
+
+    /// Pesan bila penyiapan alat gagal.
+    pub fn error() -> Option<String> {
+        let d = dirs()?;
+        std::fs::read_to_string(d.tools.join("ttk-error")).ok().filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn python() -> Option<PathBuf> {
+        dirs().map(|d| d.native.join("libpython.so"))
+    }
+
+    /// Lokasi tiap alat (sama dengan yang dipakai youtubedl-android).
+    pub fn tool_path(tool: super::Tool) -> Option<PathBuf> {
+        let d = dirs()?;
+        Some(match tool {
+            super::Tool::YtDlp => d.tools.join("yt-dlp").join("yt-dlp"),
+            super::Tool::Ffmpeg => d.native.join("libffmpeg.so"),
+            super::Tool::Ffprobe => d.native.join("libffprobe.so"),
+            super::Tool::Deno => d.native.join("libqjs.so"),
+        })
+    }
+
+    /// Variabel lingkungan untuk menjalankan Python dan ffmpeg dari APK.
+    pub fn env() -> Vec<(String, String)> {
+        let Some(d) = dirs() else { return vec![] };
+        let pkg = d.tools.join("packages");
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let python = pkg.join("python").join("usr");
+        let path = std::env::var("PATH").unwrap_or_else(|_| "/system/bin".into());
+        vec![
+            (
+                "LD_LIBRARY_PATH".into(),
+                format!("{}:{}:{}", s(python.join("lib")), s(pkg.join("ffmpeg").join("usr").join("lib")), s(pkg.join("aria2c").join("usr").join("lib"))),
+            ),
+            ("SSL_CERT_FILE".into(), s(python.join("etc").join("tls").join("cert.pem"))),
+            ("PATH".into(), format!("{path}:{}", s(d.native.clone()))),
+            ("PYTHONHOME".into(), s(python.clone())),
+            ("HOME".into(), s(python)),
+            ("TMPDIR".into(), s(d.cache)),
+            ("PYTHONUNBUFFERED".into(), "1".into()),
+        ]
+    }
+}
+
+/// Membuat perintah untuk menjalankan alat. Gagal bila alat belum siap.
+pub fn command(app: &AppHandle, tool: Tool) -> AppResult<tauri_plugin_shell::process::Command> {
+    use tauri_plugin_shell::ShellExt;
+    let exe = path(tool).ok_or_else(|| missing_error(tool))?;
+    #[cfg(target_os = "android")]
+    {
+        // yt-dlp di Android berupa arsip Python, dijalankan lewat Python dari APK.
+        let cmd = if tool == Tool::YtDlp {
+            let python = android::python().ok_or_else(|| missing_error(tool))?;
+            app.shell().command(python).arg(exe)
+        } else {
+            app.shell().command(exe)
+        };
+        Ok(cmd.envs(android::env()))
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(app.shell().command(exe))
+}
+
+/// Argumen yt-dlp untuk lokasi ffmpeg dan runtime JavaScript.
+pub fn ytdlp_tool_args() -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(ffmpeg) = path(Tool::Ffmpeg) {
+        // Desktop: folder (yt-dlp mencari ffmpeg dan ffprobe di sana).
+        // Android: berkasnya langsung, karena namanya libffmpeg.so.
+        let loc = if cfg!(target_os = "android") { Some(ffmpeg.clone()) } else { ffmpeg.parent().map(Path::to_path_buf) };
+        if let Some(loc) = loc {
+            args.push("--ffmpeg-location".into());
+            args.push(loc.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(js) = path(Tool::Deno) {
+        // YouTube kini butuh runtime JavaScript untuk memecahkan tantangan JS.
+        let runtime = if cfg!(target_os = "android") { "quickjs" } else { "deno" };
+        args.push("--js-runtimes".into());
+        args.push(format!("{runtime}:{}", js.to_string_lossy()));
+    }
+    args
+}
+
 /// Lokasi alat yang siap dipakai, atau `None` bila belum diunduh.
 pub fn path(tool: Tool) -> Option<PathBuf> {
+    if cfg!(target_os = "android") {
+        return android::tool_path(tool).filter(|p| android::ready() && p.is_file());
+    }
     let installed = bin_dir().map(|d| d.join(tool.file_name()));
     if let Some(p) = installed.filter(|p| p.is_file()) {
         return Some(p);
@@ -160,6 +276,16 @@ pub fn status() -> ToolsStatus {
         .iter()
         .map(|t| ToolState { name: t.name().into(), label: t.label().into(), ready: path(*t).is_some() })
         .collect();
+    if cfg!(target_os = "android") {
+        let ready = tools.iter().all(|t| t.ready);
+        return ToolsStatus {
+            ready,
+            // Arsip sedang dibuka di latar sejak aplikasi dimulai.
+            installing: !ready && android::error().is_none(),
+            tools,
+            folder: android::dirs().map(|d| d.tools.to_string_lossy().into_owned()),
+        };
+    }
     ToolsStatus {
         ready: tools.iter().all(|t| t.ready),
         installing: INSTALLING.load(Ordering::SeqCst),
@@ -170,6 +296,12 @@ pub fn status() -> ToolsStatus {
 
 /// Error yang dipakai saat alat dibutuhkan tetapi belum ada.
 pub fn missing_error(tool: Tool) -> AppError {
+    if cfg!(target_os = "android") {
+        return AppError::Other(match android::error() {
+            Some(e) => format!("Alat pengunduh gagal disiapkan: {}", e.trim()),
+            None => "Alat pengunduh masih disiapkan (hanya saat pertama dibuka). Tunggu sebentar lalu coba lagi.".into(),
+        });
+    }
     AppError::Other(format!(
         "{} belum terpasang. Buka Pengaturan → Mesin pengunduh untuk mengunduh alat (butuh internet sekali saja).",
         tool.name()
@@ -276,6 +408,9 @@ async fn install_one(app: &AppHandle, tool: Tool, index: usize, count: usize) ->
 
 /// Mengunduh alat yang belum ada (atau semuanya bila `force`), satu per satu.
 pub async fn install(app: &AppHandle, force: bool) -> AppResult<()> {
+    if cfg!(target_os = "android") {
+        return wait_android(app).await;
+    }
     if INSTALLING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -308,6 +443,43 @@ pub async fn install(app: &AppHandle, force: bool) -> AppResult<()> {
     }
     INSTALLING.store(false, Ordering::SeqCst);
     result
+}
+
+/// Android: alat dibawa APK, cukup tunggu sampai arsipnya selesai dibuka.
+async fn wait_android(app: &AppHandle) -> AppResult<()> {
+    let count = ALL.len();
+    let emit = |tool: Tool, i: usize, stage: &str, done: bool, error: Option<String>| {
+        let _ = app.emit(
+            EVENT_PROGRESS,
+            Progress {
+                tool: tool.name().into(),
+                label: tool.label().into(),
+                index: i + 1,
+                count,
+                downloaded: 0,
+                total: None,
+                stage: stage.into(),
+                done,
+                error,
+            },
+        );
+    };
+    emit(Tool::YtDlp, 0, "Menyiapkan", false, None);
+    for _ in 0..600 {
+        if let Some(e) = android::error() {
+            let msg = format!("Alat pengunduh gagal disiapkan: {}", e.trim());
+            emit(Tool::YtDlp, 0, "Gagal", true, Some(msg.clone()));
+            return Err(AppError::Other(msg));
+        }
+        if ALL.iter().all(|t| path(*t).is_some()) {
+            for (i, t) in ALL.iter().enumerate() {
+                emit(*t, i, "Selesai", true, None);
+            }
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Err(AppError::Other("Penyiapan alat pengunduh terlalu lama. Tutup lalu buka lagi TontonanKu.".into()))
 }
 
 #[cfg(test)]

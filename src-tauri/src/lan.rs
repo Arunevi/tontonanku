@@ -335,6 +335,9 @@ pub fn default_device_name() -> String {
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    } else if cfg!(target_os = "android") {
+        // Diisi MainActivity dari nama model HP, mis. "Samsung SM-A546E".
+        std::env::var("TONTONANKU_DEVICE_NAME").ok()
     } else {
         std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
     };

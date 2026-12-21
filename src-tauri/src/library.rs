@@ -128,8 +128,7 @@ fn base_info(path: &Path, kind: &str, label: &str) -> FileInspection {
 }
 
 fn ffprobe_command(app: &AppHandle) -> Option<tauri_plugin_shell::process::Command> {
-    use tauri_plugin_shell::ShellExt;
-    crate::tools::path(crate::tools::Tool::Ffprobe).map(|exe| app.shell().command(exe))
+    crate::tools::command(app, crate::tools::Tool::Ffprobe).ok()
 }
 
 fn num_str(v: &serde_json::Value) -> Option<f64> {
@@ -225,6 +224,9 @@ pub async fn inspect(app: &AppHandle, video: &Video) -> Inspection {
 pub fn reveal(path: &Path) -> AppResult<()> {
     if !path.exists() {
         return Err(AppError::NotFound("berkas di disk".into()));
+    }
+    if cfg!(target_os = "android") {
+        return Err(AppError::Other("Membuka folder berkas belum didukung di Android.".into()));
     }
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");

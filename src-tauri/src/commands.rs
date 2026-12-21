@@ -356,8 +356,8 @@ pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn open_release_page() -> AppResult<()> {
-    crate::updater::open_release_page()
+pub fn open_release_page(app: AppHandle) -> AppResult<()> {
+    crate::updater::open_release_page(&app)
 }
 
 // ---------- Ganti nama, impor, penyimpanan ----------

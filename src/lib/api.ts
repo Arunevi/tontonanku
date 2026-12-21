@@ -39,6 +39,8 @@ import type {
 } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+/** Aplikasi berjalan di Android (beberapa fitur desktop disembunyikan). */
+export const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
 type Unlisten = () => void;
 
