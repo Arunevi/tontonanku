@@ -169,6 +169,13 @@ jobs:
           mkdir -p out
           cp "$APK" "out/TontonanKu_${VERSION}_android-arm64.apk"
           ls -l out/
+          # Pastikan alat pengunduh dan aplikasinya ada di APK, dan pustakanya diekstrak saat dipasang.
+          unzip -l "$APK" | grep 'lib/arm64-v8a/' | awk '{print $1, $4}'
+          for so in libtontonanku_lib.so libpython.so libpython.zip.so libqjs.so libffmpeg.so libffmpeg.zip.so libffprobe.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$so" || { echo "::error::$so tidak ada di APK"; exit 1; }
+          done
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'extractNativeLibs|minSdkVersion|targetSdkVersion|versionName|uses-permission' -A1 | grep -E 'extractNativeLibs|SdkVersion|versionName|name=' || true
 
       - name: Unggah hasil build
         uses: actions/upload-artifact@v7
