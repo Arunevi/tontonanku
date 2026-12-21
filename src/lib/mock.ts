@@ -112,6 +112,7 @@ let settings: Settings = {
   autoplayNext: true,
   lanEnabled: false,
   deviceName: "MacBook Kamu",
+  wifiAllowed: [],
 };
 
 const jobListeners = new Set<(j: DownloadJob) => void>();
@@ -240,6 +241,22 @@ export function createMockBackend(): Backend {
       if (j) Object.assign(j, { status: "queued", stage: "Menunggu giliran", error: null, progress: 0 });
       if (j) jobListeners.forEach((cb) => cb({ ...j }));
     },
+    async resumeDownloads(ids) {
+      const list = jobs.filter((j) => j.status === "paused" && (!ids.length || ids.includes(j.id)));
+      for (const j of list) {
+        Object.assign(j, { status: "queued", stage: "Menunggu giliran", force: true });
+        jobListeners.forEach((cb) => cb({ ...j }));
+      }
+      return list.length;
+    },
+    wifiInfo: async () => ({
+      status: { ssid: "Rumah", state: "wifi", restricted: settings.wifiAllowed.length > 0, allowed: true },
+      saved: ["Kantor 5G", "Rumah", "HP Andi"],
+      platform: "mac",
+    }),
+    wifiStatus: async () => ({ ssid: "Rumah", state: "wifi", restricted: false, allowed: true }),
+    wifiRequestPermission: async () => {},
+    onNetworkStatus: async () => () => {},
     async clearFinishedDownloads() {
       const removed = jobs.filter((j) => ["completed", "failed", "canceled"].includes(j.status)).map((j) => j.id);
       jobs = jobs.filter((j) => !removed.includes(j.id));
@@ -472,6 +489,12 @@ export function createMockBackend(): Backend {
     },
     deleteOrphanFiles: async () => 0,
     onImportProgress: async () => () => {},
+    convertVideo: async (id) => {
+      const v = videos.find((x) => x.id === id);
+      if (!v) throw new Error("tidak ada");
+      return v;
+    },
+    onConvertProgress: async () => () => {},
     onFileDrop: async () => () => {},
 
     listSubscriptions: async () => [

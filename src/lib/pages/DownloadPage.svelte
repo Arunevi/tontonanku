@@ -13,9 +13,12 @@
     Link2,
     LoaderCircle,
     Music,
+    Pause,
+    Play,
     RotateCcw,
     Trash2,
     TriangleAlert,
+    Wifi,
     X,
   } from "@lucide/svelte";
   import { flip } from "svelte/animate";
@@ -47,13 +50,14 @@
     }
   }
 
-  const order: Record<DownloadJob["status"], number> = { running: 0, processing: 0, queued: 1, failed: 2, canceled: 3, completed: 4 };
+  const order: Record<DownloadJob["status"], number> = { running: 0, processing: 0, queued: 1, paused: 1, failed: 2, canceled: 3, completed: 4 };
   const jobs = $derived(
     store.downloads.slice().sort((a, b) => order[a.status] - order[b.status] || a.createdAt - b.createdAt),
   );
   const stats = $derived({
     active: store.downloads.filter((j) => j.status === "running" || j.status === "processing").length,
     queued: store.downloads.filter((j) => j.status === "queued").length,
+    paused: store.downloads.filter((j) => j.status === "paused").length,
     done: store.downloads.filter((j) => j.status === "completed").length,
   });
   const hasFinished = $derived(store.downloads.some((j) => ["completed", "failed", "canceled"].includes(j.status)));
@@ -88,6 +92,7 @@
     try {
       const res = await api.addDownloads(entries, chosen);
       url = "";
+      store.afterEnqueue(res);
       if (res.added.length > 1) {
         store.toast({ tone: "success", title: `${res.added.length} unduhan masuk antrean` });
       } else if (res.added.length === 1) {
@@ -202,9 +207,17 @@
     <div class="flex gap-4 text-xs text-muted">
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-accent"></span>{stats.active} berjalan</span>
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-amber-400"></span>{stats.queued} menunggu</span>
+      {#if stats.paused}
+        <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-sky-400"></span>{stats.paused} dijeda</span>
+      {/if}
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-emerald-500"></span>{stats.done} selesai</span>
     </div>
     <div class="ml-auto flex gap-1">
+      {#if stats.paused}
+        <button class="btn-soft h-8 px-3 text-xs" onclick={() => store.resumeDownloads([])}>
+          <Play class="size-3.5" /> Lanjutkan semua ({stats.paused})
+        </button>
+      {/if}
       {#if stats.active + stats.queued > 1}
         <button class="btn-ghost h-8 px-3 text-xs text-muted hover:text-accent" onclick={cancelAll}>
           <CircleStop class="size-3.5" /> Batalkan semua ({stats.active + stats.queued})
@@ -217,6 +230,17 @@
       {/if}
     </div>
   </div>
+
+  {#if store.network && !store.network.allowed && stats.paused}
+    <div class="mt-4 flex items-start gap-3 rounded-2xl bg-sky-500/10 p-4 text-sm">
+      <Wifi class="mt-0.5 size-4 shrink-0 text-sky-500" />
+      <p>
+        Unduhan dijeda karena Wi-Fi <span class="font-semibold">{store.network.ssid ? `"${store.network.ssid}"` : "ini"}</span> bukan pilihan.
+        Semuanya lanjut sendiri saat tersambung ke Wi-Fi pilihan, atau tekan Lanjutkan untuk tetap mengunduh di sini.
+        <button class="font-semibold text-accent hover:underline" onclick={() => (store.route = "settings")}>Atur Wi-Fi</button>
+      </p>
+    </div>
+  {/if}
 
   {#if jobs.length === 0}
     <div class="mt-4 flex flex-col items-center rounded-2xl border border-dashed border-line py-14 text-center">
@@ -239,6 +263,7 @@
             {#if job.status === "failed"}<CircleAlert class="size-5" />
             {:else if job.status === "completed"}<CircleCheck class="size-5" />
             {:else if job.status === "queued"}<Clock class="size-5" />
+            {:else if job.status === "paused"}<Pause class="size-5" />
             {:else if job.quality === "audio"}<Music class="size-5" />
             {:else}<LoaderCircle class="size-5 animate-spin text-accent" />{/if}
           </div>
@@ -259,12 +284,12 @@
                   <div
                     class="relative h-full rounded-full transition-[width] duration-500 ease-out-soft
                       {job.status === 'completed' ? 'bg-emerald-500' : job.status === 'canceled' ? 'bg-muted/40' : 'bg-accent'}"
-                    style="width: {job.status === 'queued' ? 0 : job.progress}%"
+                    style="width: {job.status === 'queued' || job.status === 'paused' ? 0 : job.progress}%"
                   >
                     {#if running}<div class="progress-stripes absolute inset-0"></div>{/if}
                   </div>
                 </div>
-                <span class="w-12 text-right text-xs font-semibold tabular-nums">{job.status === "queued" ? "" : `${Math.floor(job.progress)}%`}</span>
+                <span class="w-12 text-right text-xs font-semibold tabular-nums">{job.status === "queued" || job.status === "paused" ? "" : `${Math.floor(job.progress)}%`}</span>
               </div>
               <div class="mt-1.5 flex gap-4 text-xs text-muted tabular-nums">
                 <span>{job.stage}</span>
@@ -293,7 +318,12 @@
                 <RotateCcw class="size-3.5" /> Coba lagi
               </button>
             {/if}
-            {#if running || job.status === "queued"}
+            {#if job.status === "paused"}
+              <button class="btn-soft h-9 px-3 text-xs" onclick={() => store.resumeDownloads([job.id])} title="Unduh sekarang walau Wi-Fi bukan pilihan">
+                <Play class="size-3.5" /> Lanjutkan
+              </button>
+            {/if}
+            {#if running || job.status === "queued" || job.status === "paused"}
               <button class="btn-ghost h-9 px-3 text-xs text-muted hover:text-accent" onclick={() => act(() => api.cancelDownload(job.id))}>
                 <X class="size-3.5" /> Batal
               </button>

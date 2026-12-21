@@ -36,6 +36,8 @@ pub enum JobStatus {
     Completed,
     Failed,
     Canceled,
+    /// Dijeda karena tersambung ke Wi-Fi di luar pilihan; lanjut sendiri di Wi-Fi pilihan.
+    Paused,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +79,9 @@ pub struct DownloadJob {
     pub log: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    /// Dilanjutkan manual: boleh berjalan walau Wi-Fi bukan pilihan.
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +89,9 @@ pub struct DownloadJob {
 pub struct EnqueueResult {
     pub added: Vec<DownloadJob>,
     pub skipped: Vec<String>,
+    /// Ada unduhan baru yang langsung dijeda karena Wi-Fi bukan pilihan.
+    pub paused: bool,
+    pub network: crate::wifi::NetStatus,
 }
 
 #[derive(Default)]
@@ -91,6 +99,8 @@ struct Inner {
     jobs: Vec<DownloadJob>,
     children: HashMap<String, CommandChild>,
     cancel_requested: std::collections::HashSet<String>,
+    /// Unduhan berjalan yang dihentikan karena Wi-Fi bukan pilihan.
+    pause_requested: std::collections::HashSet<String>,
 }
 
 #[derive(Default)]
@@ -287,6 +297,7 @@ pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, qualities: Vec<Quali
                 log: None,
                 created_at: crate::db::now_ms(),
                 finished_at: None,
+                force: false,
             };
             inner.jobs.push(job.clone());
             added.push(job);
@@ -298,15 +309,132 @@ pub fn enqueue(app: &AppHandle, entries: Vec<ytdlp::Entry>, qualities: Vec<Quali
         let _ = app.emit(EVENT_JOB, job);
     }
     pump(app);
-    Ok(EnqueueResult { added, skipped })
+    let ids: Vec<&str> = added.iter().map(|j| j.id.as_str()).collect();
+    let paused = st.downloads.list().iter().any(|j| ids.contains(&j.id.as_str()) && j.status == JobStatus::Paused);
+    Ok(EnqueueResult { added, skipped, paused, network: crate::wifi::status() })
+}
+
+fn network_stage() -> String {
+    match crate::wifi::status().ssid {
+        Some(s) => format!("Dijeda: Wi-Fi \"{s}\" bukan pilihan"),
+        None => "Dijeda: Wi-Fi bukan pilihan".into(),
+    }
+}
+
+/// Menjeda semua unduhan (kecuali yang dilanjutkan manual) karena Wi-Fi bukan pilihan.
+/// Unduhan yang sedang diproses (digabung/diubah) dibiarkan selesai.
+pub fn pause_for_network(app: &AppHandle) {
+    let st = state(app);
+    let stage = network_stage();
+    let (changed, children) = {
+        let mut inner = st.downloads.lock();
+        let mut changed = Vec::new();
+        let mut kill = Vec::new();
+        let running: Vec<String> = inner
+            .jobs
+            .iter()
+            .filter(|j| !j.force && j.status == JobStatus::Running)
+            .map(|j| j.id.clone())
+            .collect();
+        for id in &running {
+            inner.pause_requested.insert(id.clone());
+            if let Some(c) = inner.children.remove(id) {
+                kill.push(c);
+            }
+        }
+        for j in inner.jobs.iter_mut().filter(|j| !j.force && matches!(j.status, JobStatus::Queued | JobStatus::Running)) {
+            j.status = JobStatus::Paused;
+            j.stage = stage.clone();
+            j.speed = None;
+            j.eta = None;
+            changed.push(j.clone());
+        }
+        (changed, kill)
+    };
+    // yt-dlp dihentikan; bagian yang sudah terunduh dilanjutkan nanti (--continue).
+    for c in children {
+        let _ = c.kill();
+    }
+    for job in &changed {
+        persist(app, job);
+        let _ = app.emit(EVENT_JOB, job);
+    }
+}
+
+/// Melanjutkan unduhan yang dijeda (dipanggil saat tersambung ke Wi-Fi pilihan).
+pub fn resume_for_network(app: &AppHandle) {
+    let st = state(app);
+    let changed: Vec<DownloadJob> = {
+        let mut inner = st.downloads.lock();
+        let busy: std::collections::HashSet<String> = inner.pause_requested.iter().cloned().collect();
+        inner
+            .jobs
+            .iter_mut()
+            .filter(|j| j.status == JobStatus::Paused && !busy.contains(&j.id))
+            .map(|j| {
+                j.status = JobStatus::Queued;
+                j.stage = "Menunggu giliran".into();
+                j.clone()
+            })
+            .collect()
+    };
+    if changed.is_empty() {
+        return;
+    }
+    for job in &changed {
+        persist(app, job);
+        let _ = app.emit(EVENT_JOB, job);
+    }
+    pump(app);
+}
+
+/// Melanjutkan unduhan yang dijeda secara manual, walau Wi-Fi bukan pilihan.
+/// `ids` kosong = semua yang dijeda.
+pub fn resume(app: &AppHandle, ids: &[String]) -> usize {
+    let st = state(app);
+    let changed: Vec<DownloadJob> = {
+        let mut inner = st.downloads.lock();
+        let busy: std::collections::HashSet<String> = inner.pause_requested.iter().cloned().collect();
+        inner
+            .jobs
+            .iter_mut()
+            .filter(|j| j.status == JobStatus::Paused && (ids.is_empty() || ids.contains(&j.id)))
+            .map(|j| {
+                j.force = true;
+                // Yang masih dihentikan dilanjutkan oleh finish_job setelah prosesnya selesai.
+                if !busy.contains(&j.id) {
+                    j.status = JobStatus::Queued;
+                    j.stage = "Menunggu giliran".into();
+                }
+                j.clone()
+            })
+            .collect()
+    };
+    for job in &changed {
+        persist(app, job);
+        let _ = app.emit(EVENT_JOB, job);
+    }
+    pump(app);
+    changed.len()
 }
 
 /// Memulai pekerjaan yang menunggu selama slot paralel masih tersedia.
 pub fn pump(app: &AppHandle) {
     let st = state(app);
     let max = st.settings().max_parallel.max(1) as usize;
+    let allowed = crate::wifi::downloads_allowed();
+    let stage = network_stage();
+    let mut paused: Vec<DownloadJob> = Vec::new();
     let to_start: Vec<String> = {
         let mut inner = st.downloads.lock();
+        // Wi-Fi bukan pilihan: yang menunggu dijeda, kecuali yang dilanjutkan manual.
+        if !allowed {
+            for j in inner.jobs.iter_mut().filter(|j| j.status == JobStatus::Queued && !j.force) {
+                j.status = JobStatus::Paused;
+                j.stage = stage.clone();
+                paused.push(j.clone());
+            }
+        }
         let running = inner
             .jobs
             .iter()
@@ -336,6 +464,10 @@ pub fn pump(app: &AppHandle) {
         }
         ids
     };
+    for job in &paused {
+        persist(app, job);
+        let _ = app.emit(EVENT_JOB, job);
+    }
     for id in to_start {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -374,7 +506,15 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
     let (mut rx, child) = ytdlp::command(app)?
         .args(ytdlp::download_args(&job.url, &dir, job.quality, extra))
         .spawn()?;
-    st.downloads.lock().children.insert(id.to_string(), child);
+    {
+        let mut inner = st.downloads.lock();
+        if inner.pause_requested.contains(id) {
+            // Dijeda tepat saat dimulai.
+            let _ = child.kill();
+        } else {
+            inner.children.insert(id.to_string(), child);
+        }
+    }
 
     let mut stderr_tail: Vec<String> = Vec::new();
     let mut final_path: Option<PathBuf> = None;
@@ -477,16 +617,37 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
     if was_canceled {
         return Err(AppError::Other("Dibatalkan".into()));
     }
+    if st.downloads.lock().pause_requested.contains(id) && final_path.as_ref().map(|p| !p.exists()).unwrap_or(true) {
+        return Err(AppError::Other("Dijeda".into()));
+    }
 
     // Berhasil jika berkas akhir ada, walau yt-dlp keluar dengan kode != 0
     // karena error kecil (dengan --ignore-errors, mis. subtitle kena HTTP 429).
     match final_path {
         Some(path) if path.exists() => {
             let mut warning = ytdlp::nonfatal_warning(&stderr_tail);
+            // Situs selain YouTube kadang memberi MKV/FLV/TS yang tidak bisa diputar
+            // WebView: ubah ke MP4 dulu (berkas asli dihapus bila berhasil).
+            let path = if crate::media::needs_conversion(&path) {
+                make_playable(app, id, &path, &mut meta, &mut warning).await
+            } else {
+                path
+            };
             let video_id = if extra {
                 add_rendition(&st, &job, &path, &meta, &mut warning)?
             } else {
-                let video = ytdlp::build_video(&path, &job.url, job.quality.is_audio(), &meta)?;
+                let mut video = ytdlp::build_video(&path, &job.url, job.quality.is_audio(), &meta)?;
+                // Situs tanpa thumbnail (atau thumbnail gagal diunduh): ambil dari bingkai video.
+                if video.thumbnail_path.is_none() {
+                    st.downloads.update(app, id, |j| {
+                        j.status = JobStatus::Processing;
+                        j.stage = "Membuat thumbnail".into();
+                    });
+                    let out = path.with_extension("jpg");
+                    if crate::media::make_thumbnail(app, &path, &out, video.duration, video.audio_only).await {
+                        video.thumbnail_path = Some(out.to_string_lossy().into_owned());
+                    }
+                }
                 st.db.upsert_video(&video)?;
                 video.id
             };
@@ -515,6 +676,56 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
             } else {
                 ytdlp::classify_error(&stderr_tail)
             })
+        }
+    }
+}
+
+/// Mengubah berkas hasil unduhan ke MP4/M4A agar bisa diputar. Bila gagal, berkas
+/// asli dipakai apa adanya dan pengguna diberi tahu.
+async fn make_playable(
+    app: &AppHandle,
+    id: &str,
+    path: &std::path::Path,
+    meta: &mut ytdlp::FileMeta,
+    warning: &mut Option<String>,
+) -> PathBuf {
+    let st = state(app);
+    let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+    let base = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    let progress = |pct: f64, encodes: bool| {
+        st.downloads.update(app, id, |j| {
+            j.status = JobStatus::Processing;
+            j.progress = 100.0;
+            j.speed = None;
+            j.eta = None;
+            j.stage = if encodes {
+                format!("Mengubah {ext} ke MP4 ({pct:.0}%)")
+            } else {
+                format!("Membungkus ulang {ext} ke MP4 ({pct:.0}%)")
+            };
+        });
+    };
+    let audio_hint = meta.vcodec.as_deref().map(|v| v == "none").unwrap_or(false);
+    let out = crate::media::converted_name(path, audio_hint);
+    match crate::media::convert(app, path, &out, &dir, &base, &progress).await {
+        Ok(c) => {
+            // Nama hasil ditentukan sebelum isi berkas diketahui: samakan bila perlu.
+            let out = if c.audio_only != audio_hint {
+                let fixed = crate::media::converted_name(path, c.audio_only);
+                if std::fs::rename(&c.file, &fixed).is_ok() { fixed } else { c.file.clone() }
+            } else {
+                c.file.clone()
+            };
+            let _ = std::fs::remove_file(path);
+            meta.vcodec = c.vcodec.clone();
+            meta.acodec = c.acodec.clone();
+            out
+        }
+        Err(e) => {
+            log::warn!("gagal mengubah {}: {e}", path.display());
+            *warning = Some(format!("Berkas {ext} tidak bisa diubah ke MP4, jadi mungkin tidak bisa diputar di aplikasi."));
+            path.to_path_buf()
         }
     }
 }
@@ -560,6 +771,27 @@ fn add_rendition(
 fn finish_job(app: &AppHandle, id: &str, result: AppResult<PathBuf>) {
     let st = state(app);
     let canceled = st.downloads.status_of(id) == Some(JobStatus::Canceled);
+    let pause_asked = st.downloads.lock().pause_requested.remove(id);
+    if pause_asked && result.is_err() && !canceled {
+        let stage = network_stage();
+        st.downloads.update(app, id, |j| {
+            // Sudah dilanjutkan manual selama yt-dlp dihentikan: antre lagi.
+            if j.force {
+                j.status = JobStatus::Queued;
+                j.stage = "Menunggu giliran".into();
+            } else {
+                j.status = JobStatus::Paused;
+                j.stage = stage;
+            }
+            j.speed = None;
+            j.eta = None;
+        });
+        // Wi-Fi bisa saja sudah kembali ke pilihan selama yt-dlp dihentikan.
+        if crate::wifi::downloads_allowed() {
+            resume_for_network(app);
+        }
+        return;
+    }
     st.downloads.update(app, id, |j| {
         j.finished_at = Some(crate::db::now_ms());
         j.speed = None;
@@ -626,14 +858,14 @@ pub fn cancel_all(app: &AppHandle) -> AppResult<usize> {
         .downloads
         .list()
         .into_iter()
-        .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running | JobStatus::Processing))
+        .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Paused | JobStatus::Running | JobStatus::Processing))
         .map(|j| j.id)
         .collect();
     // Batalkan yang menunggu dulu supaya slot yang terbebas tidak langsung terisi.
     let st = state(app);
     {
         let mut inner = st.downloads.lock();
-        for j in inner.jobs.iter_mut().filter(|j| j.status == JobStatus::Queued) {
+        for j in inner.jobs.iter_mut().filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Paused)) {
             j.status = JobStatus::Canceled;
             j.stage = "Dibatalkan".into();
         }

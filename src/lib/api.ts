@@ -3,6 +3,9 @@
 import type {
   HostInfo,
   ImportProgress,
+  ConvertProgress,
+  NetStatus,
+  WifiInfo,
   ImportResult,
   InviteNotice,
   LanStatus,
@@ -46,6 +49,12 @@ export interface Backend {
   listDownloads(): Promise<DownloadJob[]>;
   cancelDownload(id: string): Promise<void>;
   retryDownload(id: string): Promise<void>;
+  /** Lanjutkan unduhan yang dijeda walau Wi-Fi bukan pilihan (kosong = semua). */
+  resumeDownloads(ids: string[]): Promise<number>;
+  wifiInfo(): Promise<WifiInfo>;
+  wifiStatus(): Promise<NetStatus>;
+  wifiRequestPermission(): Promise<void>;
+  onNetworkStatus(cb: (s: NetStatus) => void): Promise<Unlisten>;
   clearFinishedDownloads(): Promise<void>;
   listVideos(query: VideoQuery): Promise<Video[]>;
   getVideo(id: string): Promise<Video>;
@@ -100,6 +109,9 @@ export interface Backend {
   storageOverview(): Promise<StorageOverview>;
   deleteOrphanFiles(paths: string[]): Promise<number>;
   onImportProgress(cb: (p: ImportProgress) => void): Promise<Unlisten>;
+  /** Ubah berkas yang tidak bisa diputar (MKV, AVI, …) menjadi MP4. */
+  convertVideo(id: string, filePath: string): Promise<Video>;
+  onConvertProgress(cb: (p: ConvertProgress) => void): Promise<Unlisten>;
   /** Berkas yang diseret dari Finder/Explorer ke jendela aplikasi. */
   onFileDrop(cb: (e: { kind: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten>;
 
@@ -134,8 +146,13 @@ export interface Backend {
   onPartyMembers(cb: (names: string[]) => void): Promise<Unlisten>;
 }
 
+/** Wadah yang harus diubah ke MP4 dulu agar bisa diputar (sama dengan `media.rs`). */
+export const CONVERT_EXTENSIONS = [
+  "mkv", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "ogv", "asf", "divx", "3gp", "wma", "ogg",
+];
+
 export const MEDIA_EXTENSIONS = [
-  "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "3gp", "ogv",
+  "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "vob", "3gp", "ogv",
   "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma",
 ];
 
@@ -153,6 +170,11 @@ async function createTauriBackend(): Promise<Backend> {
     listDownloads: () => invoke("list_downloads"),
     cancelDownload: (id) => invoke("cancel_download", { id }),
     retryDownload: (id) => invoke("retry_download", { id }),
+    resumeDownloads: (ids) => invoke("resume_downloads", { ids }),
+    wifiInfo: () => invoke("wifi_info"),
+    wifiStatus: () => invoke("wifi_status"),
+    wifiRequestPermission: () => invoke("wifi_request_permission"),
+    onNetworkStatus: (cb) => listen<NetStatus>("network://status", (e) => cb(e.payload)),
     clearFinishedDownloads: () => invoke("clear_finished_downloads"),
     listVideos: (query) => invoke("list_videos", { query }),
     getVideo: (id) => invoke("get_video", { id }),
@@ -216,6 +238,8 @@ async function createTauriBackend(): Promise<Backend> {
     storageOverview: () => invoke("storage_overview"),
     deleteOrphanFiles: (paths) => invoke("delete_orphan_files", { paths }),
     onImportProgress: (cb) => listen<ImportProgress>("import://progress", (e) => cb(e.payload)),
+    convertVideo: (id, filePath) => invoke("convert_video", { id, filePath }),
+    onConvertProgress: (cb) => listen<ConvertProgress>("media://convert", (e) => cb(e.payload)),
     onFileDrop: (cb) =>
       getCurrentWebview().onDragDropEvent((e) => {
         const p = e.payload;

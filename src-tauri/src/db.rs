@@ -303,6 +303,9 @@ pub struct Settings {
     /// Nama perangkat yang terlihat oleh perangkat lain di jaringan.
     #[serde(default)]
     pub device_name: String,
+    /// Wi-Fi yang boleh dipakai untuk mengunduh. Kosong = semua jaringan boleh.
+    #[serde(default)]
+    pub wifi_allowed: Vec<String>,
 }
 
 pub fn now_ms() -> i64 {
@@ -380,6 +383,10 @@ impl Db {
                 .unwrap_or(true),
             lan_enabled: self.get_setting("lan_enabled")?.map(|v| v == "1").unwrap_or(false),
             device_name: self.get_setting("device_name")?.unwrap_or_default(),
+            wifi_allowed: self
+                .get_setting("wifi_allowed")?
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
         })
     }
 
@@ -391,6 +398,7 @@ impl Db {
         self.set_setting("autoplay_next", if s.autoplay_next { "1" } else { "0" })?;
         self.set_setting("lan_enabled", if s.lan_enabled { "1" } else { "0" })?;
         self.set_setting("device_name", &s.device_name)?;
+        self.set_setting("wifi_allowed", &serde_json::to_string(&s.wifi_allowed).unwrap_or_else(|_| "[]".into()))?;
         Ok(())
     }
 
@@ -488,6 +496,30 @@ impl Db {
             c.execute(
                 "UPDATE videos SET subtitles = ?2 WHERE id = ?1",
                 params![video_id, serde_json::to_string(subs).unwrap_or_else(|_| "[]".into())],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn set_thumbnail(&self, video_id: &str, path: Option<&str>) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("UPDATE videos SET thumbnail_path = ?2 WHERE id = ?1", params![video_id, path])?;
+            Ok(())
+        })
+    }
+
+    /// Mengganti satu berkas video (mis. MKV yang sudah diubah ke MP4) di tempatnya:
+    /// baris resolusinya dan, bila itu berkas utama, berkas utama video.
+    pub fn replace_file(&self, video_id: &str, old_path: &str, f: &VideoFile) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE video_files SET file_path = ?3, filesize = ?4, vcodec = ?5, acodec = ?6
+                 WHERE video_id = ?1 AND file_path = ?2",
+                params![video_id, old_path, f.file_path, f.filesize, f.vcodec, f.acodec],
+            )?;
+            c.execute(
+                "UPDATE videos SET file_path = ?3, filesize = ?4 WHERE id = ?1 AND file_path = ?2",
+                params![video_id, old_path, f.file_path, f.filesize],
             )?;
             Ok(())
         })

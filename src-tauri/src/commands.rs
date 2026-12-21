@@ -273,6 +273,8 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, settings: Set
     state.db.save_settings(&s)?;
     state.set_settings(s.clone());
     crate::lan::apply(&app, s.lan_enabled, &s.device_name);
+    // Daftar Wi-Fi pilihan mungkin berubah.
+    crate::wifi::refresh();
     // Jumlah unduhan paralel mungkin bertambah.
     downloader::pump(&app);
     Ok(s)
@@ -336,6 +338,8 @@ pub fn tools_status() -> crate::tools::ToolsStatus {
 #[tauri::command]
 pub async fn install_tools(app: AppHandle, force: Option<bool>) -> AppResult<crate::tools::ToolsStatus> {
     crate::tools::install(&app, force.unwrap_or(false)).await?;
+    // ffmpeg baru siap: lengkapi thumbnail video yang belum punya.
+    crate::media::kick();
     Ok(crate::tools::status())
 }
 
@@ -366,6 +370,34 @@ pub fn rename_video(app: AppHandle, id: String, title: String, rename_files: boo
 #[tauri::command]
 pub async fn import_files(app: AppHandle, paths: Vec<String>, copy: bool) -> AppResult<crate::manage::ImportResult> {
     crate::manage::import_files(&app, paths, copy).await
+}
+
+#[tauri::command]
+pub async fn wifi_info(app: AppHandle) -> AppResult<crate::wifi::WifiInfo> {
+    tauri::async_runtime::spawn_blocking(move || crate::wifi::info(&app))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))
+}
+
+#[tauri::command]
+pub fn wifi_status() -> crate::wifi::NetStatus {
+    crate::wifi::status()
+}
+
+#[tauri::command]
+pub fn wifi_request_permission(app: AppHandle) {
+    crate::wifi::request_permission(&app);
+}
+
+/// Lanjutkan unduhan yang dijeda walau Wi-Fi bukan pilihan (`ids` kosong = semua).
+#[tauri::command]
+pub fn resume_downloads(app: AppHandle, ids: Vec<String>) -> usize {
+    downloader::resume(&app, &ids)
+}
+
+#[tauri::command]
+pub async fn convert_video(app: AppHandle, id: String, file_path: String) -> AppResult<Video> {
+    crate::media::convert_existing(&app, &id, &file_path).await
 }
 
 #[tauri::command]

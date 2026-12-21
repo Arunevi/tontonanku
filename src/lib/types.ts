@@ -68,7 +68,7 @@ export interface VideoQuery {
   sort?: SortBy;
 }
 
-export type JobStatus = "queued" | "running" | "processing" | "completed" | "failed" | "canceled";
+export type JobStatus = "queued" | "running" | "processing" | "completed" | "failed" | "canceled" | "paused";
 
 export interface DownloadJob {
   id: string;
@@ -89,6 +89,8 @@ export interface DownloadJob {
   log: string | null;
   createdAt: number;
   finishedAt: number | null;
+  /** Dilanjutkan manual: tetap berjalan walau Wi-Fi bukan pilihan. */
+  force?: boolean;
 }
 
 export interface Entry {
@@ -114,6 +116,26 @@ export interface InspectResult {
 export interface EnqueueResult {
   added: DownloadJob[];
   skipped: string[];
+  /** Ada unduhan baru yang langsung dijeda karena Wi-Fi bukan pilihan. */
+  paused?: boolean;
+  network?: NetStatus;
+}
+
+export interface NetStatus {
+  ssid: string | null;
+  /** wifi: nama terbaca; none: tidak memakai Wi-Fi; permission: perlu izin lokasi; unknown: tidak terbaca */
+  state: "wifi" | "none" | "permission" | "unknown";
+  /** Setidaknya satu Wi-Fi dipilih. */
+  restricted: boolean;
+  /** Unduhan boleh berjalan di jaringan ini. */
+  allowed: boolean;
+}
+
+export interface WifiInfo {
+  status: NetStatus;
+  /** Nama Wi-Fi yang tersimpan di komputer ini. */
+  saved: string[];
+  platform: "mac" | "windows" | "linux";
 }
 
 export interface Settings {
@@ -125,6 +147,8 @@ export interface Settings {
   /** Nonton bareng dan kirim video di jaringan lokal. */
   lanEnabled: boolean;
   deviceName: string;
+  /** Wi-Fi yang boleh dipakai mengunduh. Kosong = semua jaringan boleh. */
+  wifiAllowed: string[];
 }
 
 export interface ToolInfo {
@@ -239,6 +263,13 @@ export interface ToolsProgress {
 }
 
 // ---------- Impor & penyimpanan ----------
+
+export interface ConvertProgress {
+  videoId: string;
+  percent: number;
+  stage: string;
+  done: boolean;
+}
 
 export interface ImportProgress {
   index: number;

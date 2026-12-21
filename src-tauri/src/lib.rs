@@ -8,11 +8,13 @@ mod error;
 mod lan;
 mod library;
 mod manage;
+mod media;
 mod net;
 mod state;
 mod subscriptions;
 mod tools;
 mod updater;
+mod wifi;
 
 use std::path::PathBuf;
 
@@ -53,6 +55,8 @@ pub fn run() {
             app.manage(state);
             downloader::subtitles::start_worker(handle);
             subscriptions::start_worker(handle);
+            media::start_worker(handle);
+            wifi::start_monitor(handle);
             {
                 let s = handle.state::<AppState>().settings();
                 lan::apply(handle, s.lan_enabled, &s.device_name);
@@ -101,6 +105,11 @@ pub fn run() {
             commands::open_release_page,
             commands::rename_video,
             commands::import_files,
+            commands::convert_video,
+            commands::wifi_info,
+            commands::wifi_status,
+            commands::wifi_request_permission,
+            commands::resume_downloads,
             commands::storage_overview,
             commands::delete_orphan_files,
             commands::list_subscriptions,

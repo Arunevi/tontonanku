@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { CONVERT_EXTENSIONS } from "../api";
   import { store } from "../store.svelte";
   import Modal from "./Modal.svelte";
 
   let { paths, onclose }: { paths: string[]; onclose: () => void } = $props();
   let copy = $state(localStorage.getItem("ttk.importCopy") !== "0");
   const names = $derived(paths.map((p) => p.split(/[\\/]/).pop() ?? p));
+  const toConvert = $derived(names.filter((n) => CONVERT_EXTENSIONS.includes(n.split(".").pop()?.toLowerCase() ?? "")).length);
 
   function start() {
     localStorage.setItem("ttk.importCopy", copy ? "1" : "0");
@@ -34,6 +36,11 @@
       </span>
     </label>
   </div>
+  {#if toConvert}
+    <p class="mt-3 rounded-xl bg-sunken p-3 text-xs text-muted">
+      {paths.length === 1 ? "Berkas ini" : `${toConvert} berkas`} (MKV, AVI, dan sejenisnya) akan diubah ke MP4 di folder TontonanKu agar bisa diputar. Berkas aslinya tidak diubah. Bila isinya sudah cocok, prosesnya cepat; bila harus diubah ulang, bisa beberapa menit.
+    </p>
+  {/if}
   <div class="mt-6 flex justify-end gap-2">
     <button class="btn-ghost" onclick={onclose}>Batal</button>
     <button class="btn-primary" onclick={start}>Impor</button>

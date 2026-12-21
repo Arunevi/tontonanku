@@ -19,6 +19,7 @@
   import ImportDialog from "./lib/components/ImportDialog.svelte";
   import ShareDialog from "./lib/components/ShareDialog.svelte";
   import PartyDialog from "./lib/components/PartyDialog.svelte";
+  import WifiPrompt from "./lib/components/WifiPrompt.svelte";
   import { initParty } from "./lib/party.svelte";
   import { FileInput, LoaderCircle } from "@lucide/svelte";
   import { formatBytes } from "./lib/format";
@@ -149,6 +150,9 @@
   {/if}
   {#if store.sharing}
     <ShareDialog video={store.sharing} onclose={() => (store.sharing = null)} />
+  {/if}
+  {#if store.wifiPrompt}
+    <WifiPrompt ids={store.wifiPrompt.ids} ssid={store.wifiPrompt.ssid} onclose={() => (store.wifiPrompt = null)} />
   {/if}
   {#if store.partyPicker}
     <PartyDialog onclose={() => (store.partyPicker = false)} />

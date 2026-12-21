@@ -31,7 +31,7 @@
   } from "@lucide/svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fade, fly } from "svelte/transition";
-  import { api } from "../api";
+  import { api, CONVERT_EXTENSIONS } from "../api";
   import { formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
   import type { Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
@@ -83,6 +83,9 @@
   let resumeOffer = $state<number | null>(null);
   let countdown = $state<number | null>(null);
   let loadError = $state<string | null>(null);
+  /** Berkas yang gagal diputar bisa diubah ke MP4 (MKV, AVI, …). */
+  let convertable = $state(false);
+  let converting = $state<{ percent: number; stage: string } | null>(null);
   let inPip = $state(false);
 
   function fallbackFile(): VideoFile {
@@ -179,6 +182,7 @@
   function onLoaded() {
     if (!el) return;
     loadError = null;
+    convertable = false;
     duration = el.duration || video.duration;
     el.volume = volume;
     el.muted = muted;
@@ -261,7 +265,36 @@
       loadError = `Perangkat ini belum bisa memutar video ${qualityLabel(currentFile.label)} (VP9). Unduh resolusi 1080p atau lebih rendah dari menu resolusi.`;
       return;
     }
+    const ext = currentFile.filePath.split(".").pop()?.toLowerCase() ?? "";
+    if (CONVERT_EXTENSIONS.includes(ext)) {
+      convertable = true;
+      loadError = `Berkas ${ext.toUpperCase()} tidak bisa diputar langsung di aplikasi. Ubah ke MP4 dulu, biasanya hanya butuh beberapa detik sampai beberapa menit.`;
+      return;
+    }
     loadError = "Berkas video tidak bisa diputar. Mungkin sudah dipindah atau dihapus dari disk.";
+  }
+
+  async function convertToMp4() {
+    const from = currentFile;
+    converting = { percent: 0, stage: "Menyiapkan" };
+    const stop = await api.onConvertProgress((p) => {
+      if (p.videoId === video.id && !p.done) converting = { percent: p.percent, stage: p.stage };
+    });
+    try {
+      const fresh = await api.convertVideo(video.id, from.filePath);
+      const fallback = fresh.files.find((f) => f.label === from.label) ?? fresh.files[0];
+      files = fresh.files;
+      subtitles = fresh.subtitles;
+      convertable = false;
+      loadError = null;
+      if (fallback) currentFile = fallback;
+      store.toast({ tone: "success", title: "Sudah diubah ke MP4", message: "Video siap diputar." });
+    } catch (e) {
+      store.error(e, "Gagal mengubah ke MP4");
+    } finally {
+      stop();
+      converting = null;
+    }
   }
 
   function switchFile(f: VideoFile) {
@@ -278,6 +311,7 @@
         [{ id: video.id, title: video.title, url: video.sourceUrl, duration: video.duration }],
         [label as Quality],
       );
+      store.afterEnqueue(res);
       if (res.added.length) {
         store.toast({ tone: "success", title: `Mengunduh ${qualityLabel(label)}`, message: "Bisa dipilih di sini setelah selesai." });
       } else {
@@ -960,8 +994,22 @@
       <div class="absolute inset-0 grid place-items-center p-10 text-center">
         <div>
           <p class="font-display text-xl font-semibold">Video tidak dapat diputar</p>
-          <p class="mt-2 max-w-md text-sm text-white/70">{loadError ?? "Pratinjau browser tidak bisa memutar berkas lokal. Jalankan lewat Tauri."}</p>
-          <button class="btn mt-6 bg-white/10 text-white hover:bg-white/20" onclick={close}>Kembali ke galeri</button>
+          <p class="mx-auto mt-2 max-w-md text-sm text-white/70">{loadError ?? "Pratinjau browser tidak bisa memutar berkas lokal. Jalankan lewat Tauri."}</p>
+          {#if converting}
+            <div class="mx-auto mt-6 w-72">
+              <div class="h-1.5 overflow-hidden rounded-full bg-white/15">
+                <div class="h-full rounded-full bg-white transition-[width] duration-300" style="width: {converting.percent}%"></div>
+              </div>
+              <p class="mt-2 text-xs text-white/70">{converting.stage} · {Math.round(converting.percent)}%</p>
+            </div>
+          {:else}
+            <div class="mt-6 flex justify-center gap-2">
+              {#if convertable && loadError}
+                <button class="btn bg-white text-black hover:bg-white/90" onclick={convertToMp4}>Ubah ke MP4</button>
+              {/if}
+              <button class="btn bg-white/10 text-white hover:bg-white/20" onclick={close}>Kembali ke galeri</button>
+            </div>
+          {/if}
         </div>
       </div>
     {/if}
