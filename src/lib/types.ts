@@ -240,6 +240,13 @@ export interface ToolsProgress {
 
 // ---------- Impor & penyimpanan ----------
 
+export interface ConvertProgress {
+  videoId: string;
+  percent: number;
+  stage: string;
+  done: boolean;
+}
+
 export interface ImportProgress {
   index: number;
   count: number;

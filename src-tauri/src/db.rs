@@ -493,6 +493,30 @@ impl Db {
         })
     }
 
+    pub fn set_thumbnail(&self, video_id: &str, path: Option<&str>) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("UPDATE videos SET thumbnail_path = ?2 WHERE id = ?1", params![video_id, path])?;
+            Ok(())
+        })
+    }
+
+    /// Mengganti satu berkas video (mis. MKV yang sudah diubah ke MP4) di tempatnya:
+    /// baris resolusinya dan, bila itu berkas utama, berkas utama video.
+    pub fn replace_file(&self, video_id: &str, old_path: &str, f: &VideoFile) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE video_files SET file_path = ?3, filesize = ?4, vcodec = ?5, acodec = ?6
+                 WHERE video_id = ?1 AND file_path = ?2",
+                params![video_id, old_path, f.file_path, f.filesize, f.vcodec, f.acodec],
+            )?;
+            c.execute(
+                "UPDATE videos SET file_path = ?3, filesize = ?4 WHERE id = ?1 AND file_path = ?2",
+                params![video_id, old_path, f.file_path, f.filesize],
+            )?;
+            Ok(())
+        })
+    }
+
     // ---------- Riwayat unduhan ----------
 
     pub fn save_job(&self, id: &str, data: &str, created_at: i64) -> AppResult<()> {

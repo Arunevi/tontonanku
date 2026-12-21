@@ -3,6 +3,7 @@
 import type {
   HostInfo,
   ImportProgress,
+  ConvertProgress,
   ImportResult,
   InviteNotice,
   LanStatus,
@@ -100,6 +101,9 @@ export interface Backend {
   storageOverview(): Promise<StorageOverview>;
   deleteOrphanFiles(paths: string[]): Promise<number>;
   onImportProgress(cb: (p: ImportProgress) => void): Promise<Unlisten>;
+  /** Ubah berkas yang tidak bisa diputar (MKV, AVI, …) menjadi MP4. */
+  convertVideo(id: string, filePath: string): Promise<Video>;
+  onConvertProgress(cb: (p: ConvertProgress) => void): Promise<Unlisten>;
   /** Berkas yang diseret dari Finder/Explorer ke jendela aplikasi. */
   onFileDrop(cb: (e: { kind: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten>;
 
@@ -134,8 +138,13 @@ export interface Backend {
   onPartyMembers(cb: (names: string[]) => void): Promise<Unlisten>;
 }
 
+/** Wadah yang harus diubah ke MP4 dulu agar bisa diputar (sama dengan `media.rs`). */
+export const CONVERT_EXTENSIONS = [
+  "mkv", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "ogv", "asf", "divx", "3gp", "wma", "ogg",
+];
+
 export const MEDIA_EXTENSIONS = [
-  "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "3gp", "ogv",
+  "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "vob", "3gp", "ogv",
   "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma",
 ];
 
@@ -216,6 +225,8 @@ async function createTauriBackend(): Promise<Backend> {
     storageOverview: () => invoke("storage_overview"),
     deleteOrphanFiles: (paths) => invoke("delete_orphan_files", { paths }),
     onImportProgress: (cb) => listen<ImportProgress>("import://progress", (e) => cb(e.payload)),
+    convertVideo: (id, filePath) => invoke("convert_video", { id, filePath }),
+    onConvertProgress: (cb) => listen<ConvertProgress>("media://convert", (e) => cb(e.payload)),
     onFileDrop: (cb) =>
       getCurrentWebview().onDragDropEvent((e) => {
         const p = e.payload;

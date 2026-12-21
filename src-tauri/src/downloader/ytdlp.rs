@@ -597,7 +597,7 @@ pub fn build_video(file: &Path, source_url: &str, audio_only: bool, meta: &FileM
         file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
     });
 
-    let thumb = ["jpg", "webp", "png"]
+    let thumb = ["jpg", "jpeg", "webp", "png"]
         .iter()
         .map(|ext| PathBuf::from(format!("{stem_str}.{ext}")))
         .find(|p| p.exists())

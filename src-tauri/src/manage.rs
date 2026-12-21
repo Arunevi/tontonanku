@@ -150,7 +150,7 @@ pub fn rename_video(app: &AppHandle, id: &str, title: &str, rename_files: bool) 
 pub const EVENT_IMPORT: &str = "import://progress";
 
 pub const MEDIA_EXTS: &[&str] = &[
-    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "3gp", "ogv", "mp3", "m4a", "aac", "wav",
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "vob", "3gp", "ogv", "mp3", "m4a", "aac", "wav",
     "flac", "ogg", "opus", "wma",
 ];
 
@@ -235,7 +235,40 @@ async fn import_one(app: &AppHandle, src: &Path, copy: bool, extras_dir: &Path, 
     let mut fi = library::FileInspection::default();
     library::apply_probe(&mut fi, &probe);
 
-    let file = if copy {
+    // MKV, AVI, dan sejenisnya tidak bisa diputar WebView: diubah ke MP4 di
+    // <folder unduhan>/Impor. Berkas aslinya tidak diubah atau dihapus.
+    let mut embedded_subs: Vec<Subtitle> = Vec::new();
+    let mut converted_codecs: Option<(Option<String>, Option<String>)> = None;
+    let convert = crate::media::needs_conversion(src);
+    let file = if convert {
+        let dir = PathBuf::from(st.settings().download_dir).join("Impor");
+        std::fs::create_dir_all(&dir)?;
+        if let Ok(free) = fs4::available_space(&dir) {
+            if free < meta.len() + 200 * 1024 * 1024 {
+                return Err(AppError::DiskFull("Ruang penyimpanan tidak cukup untuk mengubah berkas ini ke MP4.".into()));
+            }
+        }
+        let audio_only = fi.video.is_none();
+        let target = crate::media::converted_name(Path::new(&name), audio_only);
+        let target_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let dest = unique_dest(&dir, &target_name);
+        let base = base_name(&dest);
+        let ext = src.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+        let progress = |pct: f64, encodes: bool| {
+            if encodes {
+                emit(&format!("Mengubah {ext} ke MP4 ({pct:.0}%)"));
+            } else {
+                emit(&format!("Membungkus ulang {ext} ke MP4 ({pct:.0}%)"));
+            }
+        };
+        let c = crate::media::convert(app, src, &dest, &dir, &base, &progress).await?;
+        for sub in &c.subtitles {
+            library::allow_path(app, Path::new(&sub.path));
+        }
+        embedded_subs = c.subtitles;
+        converted_codecs = Some((c.vcodec, c.acodec));
+        dest
+    } else if copy {
         emit("Menyalin ke folder TontonanKu");
         let dir = PathBuf::from(st.settings().download_dir).join("Impor");
         std::fs::create_dir_all(&dir)?;
@@ -261,28 +294,18 @@ async fn import_one(app: &AppHandle, src: &Path, copy: bool, extras_dir: &Path, 
 
     // Thumbnail: bingkai di sekitar 10% durasi. Disimpan di samping berkas bila disalin,
     // atau di folder data aplikasi bila berkas aslinya dibiarkan di tempatnya.
-    let thumb_path = if copy { file.with_extension("jpg") } else { extras_dir.join(format!("{id}.jpg")) };
+    // Berkas ada di folder TontonanKu (disalin atau hasil ubah ke MP4).
+    let ours = copy || convert;
+    let thumb_path = if ours { file.with_extension("jpg") } else { extras_dir.join(format!("{id}.jpg")) };
     let mut thumbnail = None;
-    if !audio_only {
-        emit("Membuat thumbnail");
-        let at = format!("{:.2}", (duration * 0.1).min(30.0));
-        let ok = tool_cmd(app, crate::tools::Tool::Ffmpeg)?
-            .args(["-v", "error", "-y", "-ss", &at, "-i"])
-            .arg(file.to_string_lossy().to_string())
-            .args(["-frames:v", "1", "-vf", "scale=640:-2"])
-            .arg(thumb_path.to_string_lossy().to_string())
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if ok && thumb_path.exists() {
-            library::allow_path(app, &thumb_path);
-            thumbnail = Some(thumb_path.to_string_lossy().into_owned());
-        }
+    // Audio: sampul album yang tertanam, bila ada.
+    emit("Membuat thumbnail");
+    if crate::media::make_thumbnail(app, &file, &thumb_path, duration, audio_only).await {
+        thumbnail = Some(thumb_path.to_string_lossy().into_owned());
     }
 
     // Subtitle di samping berkas asli: .vtt dipakai langsung, .srt diubah ke .vtt.
-    let mut subtitles = Vec::new();
+    let mut subtitles = embedded_subs;
     if let Some(dir) = src.parent() {
         let src_stem = base_name(src);
         if let Ok(rd) = std::fs::read_dir(dir) {
@@ -298,8 +321,8 @@ async fn import_one(app: &AppHandle, src: &Path, copy: bool, extras_dir: &Path, 
                 let lang = rest.trim_start_matches('.').rsplit_once('.').map(|(l, _)| l).filter(|l| !l.is_empty()).unwrap_or("und");
                 let lang: String = lang.chars().filter(|c| c.is_alphanumeric() || *c == '-').take(12).collect();
                 let lang = if lang.is_empty() { "und".to_string() } else { lang };
-                let out_dir = if copy { file.parent().unwrap_or(extras_dir).to_path_buf() } else { extras_dir.to_path_buf() };
-                let base = if copy { stem.clone() } else { id.clone() };
+                let out_dir = if ours { file.parent().unwrap_or(extras_dir).to_path_buf() } else { extras_dir.to_path_buf() };
+                let base = if ours { stem.clone() } else { id.clone() };
                 let out = out_dir.join(format!("{base}.{lang}.vtt"));
                 let ok = if lower.ends_with(".vtt") {
                     std::fs::copy(&p, &out).is_ok()
@@ -315,6 +338,7 @@ async fn import_one(app: &AppHandle, src: &Path, copy: bool, extras_dir: &Path, 
                 };
                 if ok && out.exists() {
                     library::allow_path(app, &out);
+                    subtitles.retain(|s: &Subtitle| s.lang != lang);
                     subtitles.push(Subtitle { lang, path: out.to_string_lossy().into_owned() });
                 }
             }
@@ -329,8 +353,14 @@ async fn import_one(app: &AppHandle, src: &Path, copy: bool, extras_dir: &Path, 
         height,
         file_path: file.to_string_lossy().into_owned(),
         filesize,
-        vcodec: fi.video.as_ref().and_then(|v| v.codec.clone()),
-        acodec: fi.audio.as_ref().and_then(|a| a.codec.clone()),
+        vcodec: match &converted_codecs {
+            Some((v, _)) => v.clone(),
+            None => fi.video.as_ref().and_then(|v| v.codec.clone()),
+        },
+        acodec: match &converted_codecs {
+            Some((_, a)) => a.clone(),
+            None => fi.audio.as_ref().and_then(|a| a.codec.clone()),
+        },
         fps: fi.video.as_ref().and_then(|v| v.fps),
         created_at: now_ms(),
     };

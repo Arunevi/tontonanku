@@ -472,6 +472,12 @@ export function createMockBackend(): Backend {
     },
     deleteOrphanFiles: async () => 0,
     onImportProgress: async () => () => {},
+    convertVideo: async (id) => {
+      const v = videos.find((x) => x.id === id);
+      if (!v) throw new Error("tidak ada");
+      return v;
+    },
+    onConvertProgress: async () => () => {},
     onFileDrop: async () => () => {},
 
     listSubscriptions: async () => [

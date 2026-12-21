@@ -336,6 +336,8 @@ pub fn tools_status() -> crate::tools::ToolsStatus {
 #[tauri::command]
 pub async fn install_tools(app: AppHandle, force: Option<bool>) -> AppResult<crate::tools::ToolsStatus> {
     crate::tools::install(&app, force.unwrap_or(false)).await?;
+    // ffmpeg baru siap: lengkapi thumbnail video yang belum punya.
+    crate::media::kick();
     Ok(crate::tools::status())
 }
 
@@ -366,6 +368,11 @@ pub fn rename_video(app: AppHandle, id: String, title: String, rename_files: boo
 #[tauri::command]
 pub async fn import_files(app: AppHandle, paths: Vec<String>, copy: bool) -> AppResult<crate::manage::ImportResult> {
     crate::manage::import_files(&app, paths, copy).await
+}
+
+#[tauri::command]
+pub async fn convert_video(app: AppHandle, id: String, file_path: String) -> AppResult<Video> {
+    crate::media::convert_existing(&app, &id, &file_path).await
 }
 
 #[tauri::command]

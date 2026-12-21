@@ -483,10 +483,28 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
     match final_path {
         Some(path) if path.exists() => {
             let mut warning = ytdlp::nonfatal_warning(&stderr_tail);
+            // Situs selain YouTube kadang memberi MKV/FLV/TS yang tidak bisa diputar
+            // WebView: ubah ke MP4 dulu (berkas asli dihapus bila berhasil).
+            let path = if crate::media::needs_conversion(&path) {
+                make_playable(app, id, &path, &mut meta, &mut warning).await
+            } else {
+                path
+            };
             let video_id = if extra {
                 add_rendition(&st, &job, &path, &meta, &mut warning)?
             } else {
-                let video = ytdlp::build_video(&path, &job.url, job.quality.is_audio(), &meta)?;
+                let mut video = ytdlp::build_video(&path, &job.url, job.quality.is_audio(), &meta)?;
+                // Situs tanpa thumbnail (atau thumbnail gagal diunduh): ambil dari bingkai video.
+                if video.thumbnail_path.is_none() {
+                    st.downloads.update(app, id, |j| {
+                        j.status = JobStatus::Processing;
+                        j.stage = "Membuat thumbnail".into();
+                    });
+                    let out = path.with_extension("jpg");
+                    if crate::media::make_thumbnail(app, &path, &out, video.duration, video.audio_only).await {
+                        video.thumbnail_path = Some(out.to_string_lossy().into_owned());
+                    }
+                }
                 st.db.upsert_video(&video)?;
                 video.id
             };
@@ -515,6 +533,56 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
             } else {
                 ytdlp::classify_error(&stderr_tail)
             })
+        }
+    }
+}
+
+/// Mengubah berkas hasil unduhan ke MP4/M4A agar bisa diputar. Bila gagal, berkas
+/// asli dipakai apa adanya dan pengguna diberi tahu.
+async fn make_playable(
+    app: &AppHandle,
+    id: &str,
+    path: &std::path::Path,
+    meta: &mut ytdlp::FileMeta,
+    warning: &mut Option<String>,
+) -> PathBuf {
+    let st = state(app);
+    let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+    let base = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    let progress = |pct: f64, encodes: bool| {
+        st.downloads.update(app, id, |j| {
+            j.status = JobStatus::Processing;
+            j.progress = 100.0;
+            j.speed = None;
+            j.eta = None;
+            j.stage = if encodes {
+                format!("Mengubah {ext} ke MP4 ({pct:.0}%)")
+            } else {
+                format!("Membungkus ulang {ext} ke MP4 ({pct:.0}%)")
+            };
+        });
+    };
+    let audio_hint = meta.vcodec.as_deref().map(|v| v == "none").unwrap_or(false);
+    let out = crate::media::converted_name(path, audio_hint);
+    match crate::media::convert(app, path, &out, &dir, &base, &progress).await {
+        Ok(c) => {
+            // Nama hasil ditentukan sebelum isi berkas diketahui: samakan bila perlu.
+            let out = if c.audio_only != audio_hint {
+                let fixed = crate::media::converted_name(path, c.audio_only);
+                if std::fs::rename(&c.file, &fixed).is_ok() { fixed } else { c.file.clone() }
+            } else {
+                c.file.clone()
+            };
+            let _ = std::fs::remove_file(path);
+            meta.vcodec = c.vcodec.clone();
+            meta.acodec = c.acodec.clone();
+            out
+        }
+        Err(e) => {
+            log::warn!("gagal mengubah {}: {e}", path.display());
+            *warning = Some(format!("Berkas {ext} tidak bisa diubah ke MP4, jadi mungkin tidak bisa diputar di aplikasi."));
+            path.to_path_buf()
         }
     }
 }

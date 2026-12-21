@@ -8,6 +8,7 @@ mod error;
 mod lan;
 mod library;
 mod manage;
+mod media;
 mod net;
 mod state;
 mod subscriptions;
@@ -53,6 +54,7 @@ pub fn run() {
             app.manage(state);
             downloader::subtitles::start_worker(handle);
             subscriptions::start_worker(handle);
+            media::start_worker(handle);
             {
                 let s = handle.state::<AppState>().settings();
                 lan::apply(handle, s.lan_enabled, &s.device_name);
@@ -101,6 +103,7 @@ pub fn run() {
             commands::open_release_page,
             commands::rename_video,
             commands::import_files,
+            commands::convert_video,
             commands::storage_overview,
             commands::delete_orphan_files,
             commands::list_subscriptions,
