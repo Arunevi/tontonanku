@@ -33,6 +33,8 @@ pub fn run() {
             let db = db::Db::open(&data_dir.join("tontonanku.db"))?;
             // Alat pengunduh (yt-dlp, ffmpeg, Deno) diunduh ke sini saat pertama dibuka.
             tools::init(handle.path().app_local_data_dir()?.join("bin"));
+            #[cfg(target_os = "android")]
+            std::thread::spawn(tools::android::prepare);
 
             let default_dir: PathBuf = handle
                 .path()
