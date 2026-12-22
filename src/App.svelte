@@ -20,6 +20,10 @@
   import ShareDialog from "./lib/components/ShareDialog.svelte";
   import PartyDialog from "./lib/components/PartyDialog.svelte";
   import WifiPrompt from "./lib/components/WifiPrompt.svelte";
+  import ContextMenu from "./lib/components/ContextMenu.svelte";
+  import CollectionDialog from "./lib/components/CollectionDialog.svelte";
+  import CollectionPicker from "./lib/components/CollectionPicker.svelte";
+  import DeleteDialog from "./lib/components/DeleteDialog.svelte";
   import { initParty } from "./lib/party.svelte";
   import { FileInput, LoaderCircle, Menu } from "@lucide/svelte";
   import { formatBytes } from "./lib/format";
@@ -48,6 +52,26 @@
     if (!t) return "Seret ke koleksi di menu kiri, atau ke posisi lain";
     if (t.kind === "collection") return `Tambahkan ke ${store.collections.find((c) => c.id === t.id)?.name ?? "koleksi"}`;
     return t.after ? "Letakkan sesudahnya" : "Letakkan sebelumnya";
+  });
+
+  /**
+   * Menu klik kanan bawaan WebView (Muat ulang, Inspect, …) tidak berguna di aplikasi ini.
+   * Kotak teks tetap memakai menu bawaan supaya potong/salin/tempel tetap bisa.
+   */
+  function oncontextmenu(e: MouseEvent) {
+    if (e.defaultPrevented) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest("input, textarea, [contenteditable='true']")) return;
+    if (window.getSelection()?.toString()) return;
+    e.preventDefault();
+  }
+
+  // Pindah halaman atau ganti video menutup menu yang terbuka.
+  $effect(() => {
+    void store.route;
+    void store.filter;
+    void store.player?.mode;
+    store.closeMenu();
   });
 
   let ready = $state(false);
@@ -92,6 +116,8 @@
     }
   });
 </script>
+
+<svelte:window {oncontextmenu} />
 
 {#if failed}
   <div class="grid h-full place-items-center p-10 text-center">
@@ -179,6 +205,17 @@
   {#if store.wifiPrompt}
     <WifiPrompt ids={store.wifiPrompt.ids} ssid={store.wifiPrompt.ssid} onclose={() => (store.wifiPrompt = null)} />
   {/if}
+  {#if store.collectionDialog}
+    {#key store.collectionDialog}
+      <CollectionDialog dialog={store.collectionDialog} onclose={() => (store.collectionDialog = null)} />
+    {/key}
+  {/if}
+  {#if store.collecting}
+    <CollectionPicker video={store.collecting} onclose={() => (store.collecting = null)} />
+  {/if}
+  {#if store.deleting}
+    <DeleteDialog video={store.deleting} onclose={() => (store.deleting = null)} />
+  {/if}
   {#if store.partyPicker}
     <PartyDialog onclose={() => (store.partyPicker = false)} />
   {/if}
@@ -224,6 +261,9 @@
     </div>
   {/if}
   <Toasts />
+  {#if store.menu}
+    <ContextMenu menu={store.menu} />
+  {/if}
 {:else}
   <div class="grid h-full place-items-center">
     <img src="/logo.svg" alt="" class="size-14 animate-pulse rounded-2xl" />

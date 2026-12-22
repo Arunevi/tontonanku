@@ -20,6 +20,7 @@
   import { flattenTree, pathOf } from "../collections";
   import { store, type Route } from "../store.svelte";
   import { drag } from "../drag.svelte";
+  import { collectionAreaMenu, collectionMenu } from "../menus";
 
   const nav: { route: Route; label: string; icon: typeof Library }[] = [
     { route: "gallery", label: "Galeri", icon: Library },
@@ -107,6 +108,13 @@
         class="group relative flex h-10 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
           {active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
         onclick={() => go(item.route)}
+        oncontextmenu={item.route === "collections"
+          ? (e) =>
+              store.openContextMenu(e, [
+                { label: "Buka Koleksi", icon: Clapperboard, action: () => go("collections") },
+                ...collectionAreaMenu(),
+              ])
+          : undefined}
       >
         {#if active}
           <span class="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-accent"></span>
@@ -137,8 +145,14 @@
   </nav>
 
   {#if store.collections.length}
-    <p class="mt-6 px-6 text-[11px] font-semibold uppercase tracking-wider text-muted/70">Koleksimu</p>
-    <div class="mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-2">
+    <p class="mt-6 px-6 text-[11px] font-semibold uppercase tracking-wider text-muted/70" oncontextmenu={(e) => store.openContextMenu(e, collectionAreaMenu())}>
+      Koleksimu
+    </p>
+    <div
+      class="mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-2"
+      role="list"
+      oncontextmenu={(e) => store.openContextMenu(e, collectionAreaMenu())}
+    >
       {#each tree as row (row.collection.id)}
         {const c = $derived(row.collection)}
         {const active = $derived(store.route === "gallery" && store.filter.collectionId === c.id)}
@@ -149,6 +163,8 @@
             {dropping ? 'bg-accent-soft text-accent ring-1 ring-accent' : active ? 'bg-fg/5 text-fg' : drag.video ? 'text-fg outline-1 -outline-offset-1 outline-dashed outline-line' : 'text-muted hover:text-fg'}"
           style="padding-left: {4 + row.depth * 14}px"
           data-drop-collection={c.id}
+          role="listitem"
+          oncontextmenu={(e) => store.openContextMenu(e, collectionMenu(c))}
         >
           {#if row.hasChildren}
             <button

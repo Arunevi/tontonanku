@@ -18,6 +18,11 @@
     Music,
     PanelLeftClose,
     Repeat,
+    Repeat1,
+    ChevronLeft,
+    ChevronRight,
+    Gauge,
+    Link,
     Pause,
     PictureInPicture2,
     Play,
@@ -35,6 +40,8 @@
   import { formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
   import type { Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
+  import { videoMenu } from "../menus";
+  import { copyText } from "../clipboard";
   import { claimVideo, ownsVideo, parkVideo, releaseVideo, videoInPip, type MediaOwner } from "../media";
 
   // Komponen ini di-mount ulang setiap video berganti (lihat {#key} di App.svelte),
@@ -75,7 +82,26 @@
   let fullscreen = $state(false);
   let controlsVisible = $state(true);
   let subtitleLang = $state<string | null>(localStorage.getItem("ttk.subs") || null);
-  let menu = $state<"subs" | "quality" | null>(null);
+  /** Menu kontrol yang terbuka: Pengaturan (dengan halaman di dalamnya), Subtitle, atau Putar ulang. */
+  let menu = $state<"settings" | "subs" | "repeat" | null>(null);
+  let settingsPage = $state<"main" | "quality" | "speed" | "subs">("main");
+  /** Klik pada video yang hanya menutup menu tidak ikut memutar/menjeda. */
+  let swallowClick = false;
+  let menuBox = $state<HTMLElement>();
+  /** Lebar bilah kontrol: tombol yang tidak muat dipindah ke menu Pengaturan. */
+  let barWidth = $state(1000);
+  let surfaceHeight = $state(400);
+  const tight = $derived(barWidth < 560);
+  const showSeek = $derived(barWidth >= 430);
+  const showCC = $derived(barWidth >= 600);
+  const showPip = $derived(barWidth >= 660);
+  /** Di halaman tonton tombol "Perkecil ke menu" sudah ada di atas video. */
+  const showMinBtn = $derived(mode === "full" && barWidth >= 720);
+  const roomy = $derived(barWidth >= 820);
+  const showQualityText = $derived(barWidth >= 900);
+  const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+  let rate = $state(Number(sessionStorage.getItem("ttk.rate")) || 1);
+  const rateLabel = (r: number) => (r === 1 ? "Normal" : `${String(r).replace(".", ",")}x`);
   let flash = $state<{ icon: "play" | "pause" | "fwd" | "back" | "vol"; text?: string } | null>(null);
   /** Video panjang dilanjutkan otomatis; tawarkan "mulai dari awal". */
   let resumeNotice = $state<number | null>(null);
@@ -131,6 +157,12 @@
       (j) => j.videoId === video.id && (j.status === "queued" || j.status === "running" || j.status === "processing"),
     ),
   );
+  const activeSubLabel = $derived(subtitleLang && tracks.some((t) => t.lang === subtitleLang) ? subtitleLabel(subtitleLang) : "Mati");
+  /** Lencana kecil di tombol Pengaturan saat label kualitas tidak muat. */
+  const qualityBadge = $derived.by(() => {
+    const h = currentFile.height ?? 0;
+    return h >= 2160 ? "4K" : h >= 1440 ? "2K" : h >= 720 ? "HD" : "";
+  });
   const subJob = $derived(store.subtitleJobs.find((j) => j.videoId === video.id) ?? null);
 
   /** Baris menu resolusi: yang sudah diunduh dan yang masih bisa diunduh. */
@@ -224,11 +256,79 @@
     menu = null;
   }
 
-  async function openSubsMenu() {
+  async function loadSubOptions() {
+    if (subOptions == null) subOptions = await api.subtitleOptions(video.id).catch(() => []);
+  }
+
+  function openSubsMenu() {
     menu = menu === "subs" ? null : "subs";
-    if (menu === "subs" && subOptions == null) {
-      subOptions = await api.subtitleOptions(video.id).catch(() => []);
+    if (menu === "subs") loadSubOptions();
+  }
+
+  function openSettings() {
+    settingsPage = "main";
+    menu = menu === "settings" ? null : "settings";
+  }
+
+  function openSettingsPage(page: typeof settingsPage) {
+    settingsPage = page;
+    if (page === "subs") loadSubOptions();
+  }
+
+  function setRate(r: number) {
+    rate = r;
+    sessionStorage.setItem("ttk.rate", String(r));
+    if (fastHold) rateBeforeHold = r;
+    else if (el) {
+      el.defaultPlaybackRate = r;
+      el.playbackRate = r;
     }
+    menu = null;
+  }
+
+  /**
+   * Klik di luar menu menutupnya. Bila klik itu di atas video, video tidak ikut diputar/dijeda
+   * (seperti YouTube); tombol lain tetap bekerja seperti biasa.
+   */
+  function onWindowPointerDown(e: PointerEvent) {
+    swallowClick = false;
+    if (!menu) return;
+    const t = e.target as HTMLElement | null;
+    if (!t || menuBox?.contains(t) || t.closest("[data-menu-toggle]")) return;
+    menu = null;
+    if (el && (t === el || el.contains(t))) swallowClick = true;
+  }
+
+  /** Menu klik kanan di atas video. */
+  function videoContextMenu(e: MouseEvent) {
+    if (compact) return;
+    menu = null;
+    store.openContextMenu(e, [
+      { label: paused ? "Putar" : "Jeda", icon: paused ? Play : Pause, action: toggle },
+      { label: "Ulangi video ini", checked: store.repeatOne, action: () => store.setRepeatOne(!store.repeatOne) },
+      { label: "Ulangi semua", checked: store.repeatAll, action: () => store.setRepeatAll(!store.repeatAll) },
+      "sep",
+      ...(pipSupported && !audioOnly ? [{ label: inPip ? "Keluar dari Picture in Picture" : "Picture in Picture", icon: PictureInPicture2, action: togglePip }] : []),
+      { label: mode === "full" ? "Keluar dari layar penuh" : "Layar penuh", icon: mode === "full" ? Minimize : Maximize, action: toggleFullscreen },
+      ...(video.remote
+        ? []
+        : [
+            "sep" as const,
+            ...(/^https?:\/\//.test(video.sourceUrl)
+              ? [
+                  {
+                    label: "Salin tautan asli",
+                    icon: Link,
+                    action: async () => store.toast(
+                      (await copyText(video.sourceUrl)) ? { tone: "success", title: "Tautan disalin" } : { tone: "error", title: "Tautan gagal disalin" },
+                      2500,
+                    ),
+                  },
+                ]
+              : []),
+            { label: "Detail berkas", icon: Info, action: () => (store.inspecting = video) },
+          ]),
+    ]);
   }
 
   async function downloadSub(lang: string) {
@@ -468,6 +568,12 @@
     // Tandai selesai supaya tidak "lanjut" dari ujung video.
     lastSaved = -10;
     savePosition(0);
+    if (store.repeatOne && el) {
+      // Ulangi video ini: putar lagi dari awal.
+      el.currentTime = 0;
+      el.play().catch(() => {});
+      return;
+    }
     if (store.repeatAll && watchList.length <= 1 && el) {
       // Ulangi semua dengan satu video: putar lagi dari awal.
       el.currentTime = 0;
@@ -492,7 +598,7 @@
     controlsVisible = true;
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
-      if (!paused && !menu) controlsVisible = false;
+      if (!paused && !menu && !store.menu) controlsVisible = false;
     }, 2600);
   }
 
@@ -736,13 +842,23 @@
     });
     on("ended", onEnded);
     on("error", onMediaError);
-    const click = () => (compact ? store.expandPlayer() : toggle());
+    const click = () => {
+      if (compact) return store.expandPlayer();
+      // Klik ini hanya menutup menu (menu kontrol atau menu klik kanan): jangan putar/jeda.
+      if (swallowClick || performance.now() - store.menuClosed.at < 500) {
+        swallowClick = false;
+        return;
+      }
+      toggle();
+    };
     const dbl = () => !compact && toggleFullscreen();
     v.addEventListener("click", click);
     v.addEventListener("dblclick", dbl);
     offVideo.push(() => v.removeEventListener("click", click), () => v.removeEventListener("dblclick", dbl));
     v.volume = volume;
     v.muted = muted;
+    v.defaultPlaybackRate = rate;
+    v.playbackRate = rate;
     paused = v.paused;
     inPip = videoInPip(v);
     el = v;
@@ -887,7 +1003,7 @@
   const progress = $derived(duration ? (current / duration) * 100 : 0);
 </script>
 
-<svelte:window {onkeydown} {onkeyup} onblur={endFastHold} />
+<svelte:window {onkeydown} {onkeyup} onblur={endFastHold} onpointerdowncapture={onWindowPointerDown} />
 
 <div
   class={watch
@@ -923,6 +1039,8 @@
             ? "relative"
             : `absolute inset-0 ${controlsVisible ? "" : "cursor-none"}`}
         onmousemove={() => !compact && poke()}
+        oncontextmenu={videoContextMenu}
+        bind:clientHeight={surfaceHeight}
         role="presentation"
       >
   <div class={compact ? (audioOnly ? "relative h-0" : "group/mini relative aspect-video") : "absolute inset-0"}>
@@ -1152,23 +1270,185 @@
         {/if}
       </div>
 
-      <div class="mt-3 flex items-center gap-2">
-        <button class="icon-btn size-11 text-white hover:bg-white/10 hover:text-white" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
+      <div class="relative mt-3 flex items-center {tight ? 'gap-0.5' : 'gap-2'}" bind:clientWidth={barWidth}>
+        {#snippet menuTitle(text: string)}
+          <p class="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-white/50">{text}</p>
+        {/snippet}
+        {#snippet backTo(text: string)}
+          <button
+            class="mb-1 flex h-10 w-full items-center gap-2 rounded-lg border-b border-white/10 px-2 text-left text-sm font-semibold hover:bg-white/10"
+            onclick={() => (settingsPage = "main")}
+          >
+            <ChevronLeft class="size-4" /> {text}
+          </button>
+        {/snippet}
+        {#snippet switchRow(label: string, hint: string, on: boolean, flip: () => void)}
+          <button
+            class="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-white/10"
+            role="switch"
+            aria-checked={on}
+            onclick={flip}
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm">{label}</span>
+              <span class="mt-0.5 block text-[11px] leading-snug text-white/50">{hint}</span>
+            </span>
+            <span class="relative h-5 w-9 shrink-0 rounded-full transition-colors {on ? 'bg-accent' : 'bg-white/25'}">
+              <span class="absolute top-0.5 size-4 rounded-full bg-white shadow transition-all {on ? 'left-[18px]' : 'left-0.5'}"></span>
+            </span>
+          </button>
+        {/snippet}
+        {#snippet subsList(withTitle: boolean)}
+          {#if withTitle}{@render menuTitle("Subtitle")}{/if}
+          <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => setSubtitle(null)}>
+            <span class="w-4">{#if subtitleLang == null}<Check class="size-4 text-accent" />{/if}</span> Mati
+          </button>
+          {#each tracks as t (t.path)}
+            <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => setSubtitle(t.lang)}>
+              <span class="w-4">{#if subtitleLang === t.lang}<Check class="size-4 text-accent" />{/if}</span>
+              {subtitleLabel(t.lang)}
+            </button>
+          {/each}
+          {#if subJob}
+            <div class="mx-2 my-1 rounded-lg bg-white/5 px-3 py-2 text-xs text-white/70">
+              {subJob.status === "running"
+                ? "Sedang mencoba mengunduh subtitle…"
+                : "Subtitle gagal diunduh dan masuk antrean. Akan dicoba lagi otomatis."}
+              {#if subJob.status !== "running"}
+                <button
+                  class="mt-1 block font-semibold text-accent hover:underline"
+                  onclick={() => api.retrySubtitleJob(subJob.videoId, subJob.langs).catch((e) => store.error(e))}>Coba sekarang</button
+                >
+              {/if}
+            </div>
+          {/if}
+          {#if missingSubs.length}
+            <p class="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-white/50">Unduh bahasa lain</p>
+            {#each missingSubs as o (o.lang)}
+              <button
+                class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-white/45 hover:bg-white/10 hover:text-white/80 disabled:pointer-events-none"
+                onclick={() => downloadSub(o.lang)}
+                disabled={fetchingSub != null}
+                title="Unduh subtitle {o.name}"
+              >
+                <span class="w-4">
+                  {#if fetchingSub === o.lang}<LoaderCircle class="size-4 animate-spin text-white/80" />{:else}<Download class="size-4" />{/if}
+                </span>
+                <span class="min-w-0 flex-1 truncate">{o.name}</span>
+                {#if o.auto}<span class="text-[10px] uppercase tracking-wide">otomatis</span>{/if}
+              </button>
+            {/each}
+          {/if}
+        {/snippet}
+
+        {#if menu}
+          <!-- Satu panel untuk semua menu kontrol, selalu di atas bilah dan di dalam video. -->
+          <div
+            bind:this={menuBox}
+            class="absolute bottom-full right-0 z-10 mb-2 overflow-y-auto rounded-xl bg-black/90 p-1 text-white ring-1 ring-white/10 backdrop-blur {menu === 'repeat' ? 'w-72' : 'w-64'} max-w-full"
+            style="max-height: {Math.max(150, surfaceHeight - 92)}px"
+            transition:fly={{ y: 6, duration: 160 }}
+            role="menu"
+            tabindex="-1"
+          >
+            {#if menu === "subs"}
+              {@render subsList(true)}
+            {:else if menu === "repeat"}
+              {@render menuTitle("Putar ulang")}
+              {@render switchRow("Ulangi video ini", "Diputar lagi dari awal setiap kali selesai", store.repeatOne, () => store.setRepeatOne(!store.repeatOne))}
+              {@render switchRow("Ulangi semua", "Setelah video terakhir di daftar, kembali ke yang pertama", store.repeatAll, () => store.setRepeatAll(!store.repeatAll))}
+              <div class="mx-2 my-1 h-px bg-white/10"></div>
+              {@render switchRow("Putar berikutnya otomatis", "Lanjut ke video berikutnya setelah selesai", autoplay, () => store.saveSettings({ autoplayNext: !autoplay }))}
+            {:else if settingsPage === "main"}
+              {#snippet settingRow(icon: typeof Captions, label: string, value: string, go: () => void)}
+                {const Icon = $derived(icon)}
+                <button class="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={go}>
+                  <Icon class="size-4 shrink-0 text-white/70" />
+                  <span class="flex-1">{label}</span>
+                  <span class="max-w-28 truncate text-xs text-white/60">{value}</span>
+                  <ChevronRight class="size-4 shrink-0 text-white/50" />
+                </button>
+              {/snippet}
+              {@render settingRow(Settings2, "Kualitas", qualityLabel(currentFile.label), () => openSettingsPage("quality"))}
+              {@render settingRow(Gauge, "Kecepatan", rateLabel(rate), () => openSettingsPage("speed"))}
+              {@render settingRow(Captions, "Subtitle", activeSubLabel, () => openSettingsPage("subs"))}
+              {#if (pipSupported && !audioOnly && !showPip) || (mode === "full" && !showMinBtn)}
+                <div class="mx-2 my-1 h-px bg-white/10"></div>
+              {/if}
+              {#if pipSupported && !audioOnly && !showPip}
+                <button class="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => ((menu = null), togglePip())}>
+                  <PictureInPicture2 class="size-4 text-white/70" /> Picture in Picture
+                </button>
+              {/if}
+              {#if mode === "full" && !showMinBtn}
+                <button class="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={minimize}>
+                  <PanelLeftClose class="size-4 text-white/70" /> Perkecil ke menu kiri
+                </button>
+              {/if}
+            {:else if settingsPage === "quality"}
+              {@render backTo("Kualitas")}
+              {#each qualityRows as row (row.label)}
+                {const job = $derived(jobs.find((j) => j.quality === row.label))}
+                {#if row.file}
+                  {const file = $derived(row.file)}
+                  <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => switchFile(file)}>
+                    <span class="w-4">{#if currentFile.filePath === file.filePath}<Check class="size-4 text-accent" />{/if}</span>
+                    <span class="flex-1">{qualityLabel(row.label)}</span>
+                  </button>
+                {:else}
+                  <button
+                    class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-white/40 hover:bg-white/10 hover:text-white/75 disabled:pointer-events-none"
+                    onclick={() => downloadQuality(row.label)}
+                    disabled={!!job}
+                    title={job ? "Sedang diunduh" : `Unduh ${qualityLabel(row.label)}`}
+                  >
+                    <span class="w-4"></span>
+                    <span class="flex-1">{qualityLabel(row.label)}</span>
+                    {#if job}
+                      <span class="flex items-center gap-1 text-xs tabular-nums text-white/70">
+                        <LoaderCircle class="size-3.5 animate-spin" />{job.status === "queued" ? "antre" : `${Math.floor(job.progress)}%`}
+                      </span>
+                    {:else}
+                      <Download class="size-4" />
+                    {/if}
+                  </button>
+                {/if}
+              {/each}
+              <p class="px-3 pb-2 pt-1 text-[11px] leading-snug text-white/40">Abu-abu berarti belum diunduh. Klik untuk mengunduh resolusi itu.</p>
+            {:else if settingsPage === "speed"}
+              {@render backTo("Kecepatan")}
+              {#each RATES as r (r)}
+                <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => setRate(r)}>
+                  <span class="w-4">{#if rate === r}<Check class="size-4 text-accent" />{/if}</span>
+                  {rateLabel(r)}
+                </button>
+              {/each}
+              <p class="px-3 pb-2 pt-1 text-[11px] leading-snug text-white/40">Tahan Spasi untuk 2x sementara.</p>
+            {:else}
+              {@render backTo("Subtitle")}
+              {@render subsList(false)}
+            {/if}
+          </div>
+        {/if}
+
+        <button class="icon-btn size-11 shrink-0 text-white hover:bg-white/10 hover:text-white" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
           {#if paused}<Play class="size-6 fill-current" />{:else}<Pause class="size-6 fill-current" />{/if}
         </button>
-        <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={() => seekBy(-10)} aria-label="Mundur 10 detik">
-          <RotateCcw class="size-5" />
-        </button>
-        <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={() => seekBy(10)} aria-label="Maju 10 detik">
-          <RotateCw class="size-5" />
-        </button>
+        {#if showSeek}
+          <button class="icon-btn size-10 shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={() => seekBy(-10)} aria-label="Mundur 10 detik" title="Mundur 10 detik (←)">
+            <RotateCcw class="size-5" />
+          </button>
+          <button class="icon-btn size-10 shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={() => seekBy(10)} aria-label="Maju 10 detik" title="Maju 10 detik (→)">
+            <RotateCw class="size-5" />
+          </button>
+        {/if}
         {#if nextVideo}
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={playNext} aria-label="Video berikutnya" title="Berikutnya (N)">
+          <button class="icon-btn size-10 shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={playNext} aria-label="Video berikutnya" title="Berikutnya (N)">
             <SkipForward class="size-5" />
           </button>
         {/if}
-        <div class="group/vol flex items-center">
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={() => setVolume(muted ? volume || 1 : 0)} aria-label="Bisukan">
+        <div class="group/vol flex shrink-0 items-center">
+          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={() => setVolume(muted ? volume || 1 : 0)} aria-label="Bisukan" title="Bisukan (M)">
             {#if muted || volume === 0}<VolumeX class="size-5" />{:else}<Volume2 class="size-5" />{/if}
           </button>
           <input
@@ -1178,152 +1458,83 @@
             step="0.01"
             value={muted ? 0 : volume}
             oninput={(e) => setVolume(Number(e.currentTarget.value))}
-            class="w-0 accent-[var(--accent)] opacity-0 transition-all duration-300 group-hover/vol:w-24 group-hover/vol:opacity-100"
+            class="w-0 accent-[var(--accent)] opacity-0 transition-all duration-300 group-hover/vol:opacity-100 {tight ? 'group-hover/vol:w-14 focus:w-14' : 'group-hover/vol:w-24 focus:w-24'} focus:opacity-100"
             aria-label="Volume"
           />
         </div>
-        <span class="ml-2 text-sm tabular-nums text-white/80">{formatDuration(current)} / {formatDuration(duration)}</span>
+        <span class="min-w-0 truncate whitespace-nowrap tabular-nums text-white/80 {tight ? 'ml-1 text-xs' : 'ml-2 text-sm'}">{formatDuration(current)} / {formatDuration(duration)}</span>
 
-        <div class="ml-auto flex items-center gap-1">
-          <!-- Putar berikutnya otomatis -->
+        <div class="ml-auto flex shrink-0 items-center gap-0.5">
+          {#if roomy}
+            <!-- Putar berikutnya otomatis (di layar sempit pindah ke menu Putar ulang) -->
+            <button
+              class="flex h-10 items-center gap-2 rounded-full px-3 text-xs font-semibold hover:bg-white/10 {autoplay ? 'text-white' : 'text-white/60'}"
+              onclick={() => store.saveSettings({ autoplayNext: !autoplay })}
+              role="switch"
+              aria-checked={autoplay}
+              aria-label="Putar berikutnya otomatis"
+              title={autoplay ? "Putar berikutnya otomatis: nyala" : "Putar berikutnya otomatis: mati"}
+            >
+              <span class="relative h-4 w-7 rounded-full transition-colors {autoplay ? 'bg-accent' : 'bg-white/25'}">
+                <span class="absolute top-0.5 size-3 rounded-full bg-white transition-all {autoplay ? 'left-3.5' : 'left-0.5'}"></span>
+              </span>
+              Otomatis
+            </button>
+          {/if}
+          <!-- Putar ulang: satu tombol, pilihannya di dalam menu -->
           <button
-            class="flex h-10 items-center gap-2 rounded-full px-3 text-xs font-semibold hover:bg-white/10 {autoplay ? 'text-white' : 'text-white/60'}"
-            onclick={() => store.saveSettings({ autoplayNext: !autoplay })}
-            role="switch"
-            aria-checked={autoplay}
-            aria-label="Putar berikutnya otomatis"
-            title={autoplay ? "Putar berikutnya otomatis: nyala" : "Putar berikutnya otomatis: mati"}
+            class="icon-btn size-10 hover:bg-white/10 {store.repeatOne || store.repeatAll ? 'text-accent hover:text-accent' : 'text-white/80 hover:text-white'} {menu === 'repeat' ? 'bg-white/10' : ''}"
+            onclick={() => (menu = menu === "repeat" ? null : "repeat")}
+            data-menu-toggle
+            aria-haspopup="menu"
+            aria-expanded={menu === "repeat"}
+            aria-label="Putar ulang"
+            title={store.repeatOne ? "Putar ulang: video ini" : store.repeatAll ? "Putar ulang: semua" : "Putar ulang: mati"}
           >
-            <span class="relative h-4 w-7 rounded-full transition-colors {autoplay ? 'bg-accent' : 'bg-white/25'}">
-              <span class="absolute top-0.5 size-3 rounded-full bg-white transition-all {autoplay ? 'left-3.5' : 'left-0.5'}"></span>
-            </span>
-            Otomatis
+            {#if store.repeatOne}<Repeat1 class="size-5" />{:else}<Repeat class="size-5" />{/if}
           </button>
-          <!-- Ulangi semua -->
-          <button
-            class="icon-btn size-10 hover:bg-white/10 {store.repeatAll ? 'text-accent hover:text-accent' : 'text-white/80 hover:text-white'}"
-            onclick={() => store.setRepeatAll(!store.repeatAll)}
-            aria-pressed={store.repeatAll}
-            aria-label="Ulangi semua"
-            title={store.repeatAll ? "Ulangi semua: nyala" : "Ulangi semua: mati"}
-          >
-            <Repeat class="size-5" />
-          </button>
-          <!-- Subtitle -->
-          <div class="relative">
+          {#if showCC}
             <button
               class="icon-btn size-10 hover:bg-white/10 {subtitleLang && tracks.some((t) => t.lang === subtitleLang)
                 ? 'text-accent hover:text-accent'
-                : 'text-white/80 hover:text-white'}"
+                : 'text-white/80 hover:text-white'} {menu === 'subs' ? 'bg-white/10' : ''}"
               onclick={openSubsMenu}
+              data-menu-toggle
+              aria-haspopup="menu"
+              aria-expanded={menu === "subs"}
               aria-label="Subtitle"
               title="Subtitle (C)"
             >
               <Captions class="size-5" />
             </button>
-            {#if menu === "subs"}
-              <div
-                class="absolute bottom-12 right-0 max-h-[60vh] w-64 overflow-y-auto rounded-xl bg-black/90 p-1 ring-1 ring-white/10 backdrop-blur"
-                transition:fly={{ y: 6, duration: 180 }}
-              >
-                <p class="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-white/50">Subtitle</p>
-                <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => setSubtitle(null)}>
-                  <span class="w-4">{#if subtitleLang == null}<Check class="size-4 text-accent" />{/if}</span> Mati
-                </button>
-                {#each tracks as t (t.path)}
-                  <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => setSubtitle(t.lang)}>
-                    <span class="w-4">{#if subtitleLang === t.lang}<Check class="size-4 text-accent" />{/if}</span>
-                    {subtitleLabel(t.lang)}
-                  </button>
-                {/each}
-                {#if subJob}
-                  <div class="mx-2 my-1 rounded-lg bg-white/5 px-3 py-2 text-xs text-white/70">
-                    {subJob.status === "running"
-                      ? "Sedang mencoba mengunduh subtitle…"
-                      : "Subtitle gagal diunduh dan masuk antrean. Akan dicoba lagi otomatis."}
-                    {#if subJob.status !== "running"}
-                      <button
-                        class="mt-1 block font-semibold text-accent hover:underline"
-                        onclick={() => api.retrySubtitleJob(subJob.videoId, subJob.langs).catch((e) => store.error(e))}>Coba sekarang</button
-                      >
-                    {/if}
-                  </div>
-                {/if}
-                {#if missingSubs.length}
-                  <p class="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-white/50">Unduh bahasa lain</p>
-                  {#each missingSubs as o (o.lang)}
-                    <button
-                      class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-white/45 hover:bg-white/10 hover:text-white/80 disabled:pointer-events-none"
-                      onclick={() => downloadSub(o.lang)}
-                      disabled={fetchingSub != null}
-                      title="Unduh subtitle {o.name}"
-                    >
-                      <span class="w-4">
-                        {#if fetchingSub === o.lang}<LoaderCircle class="size-4 animate-spin text-white/80" />{:else}<Download class="size-4" />{/if}
-                      </span>
-                      <span class="min-w-0 flex-1 truncate">{o.name}</span>
-                      {#if o.auto}<span class="text-[10px] uppercase tracking-wide">otomatis</span>{/if}
-                    </button>
-                  {/each}
-                {/if}
-              </div>
+          {/if}
+          <!-- Pengaturan: kualitas, kecepatan, subtitle (dan tombol yang tidak muat) -->
+          <button
+            class="relative flex h-10 shrink-0 items-center gap-1.5 rounded-full text-white/80 hover:bg-white/10 hover:text-white {showQualityText ? 'px-3' : 'w-10 justify-center'} {menu === 'settings' ? 'bg-white/10' : ''}"
+            onclick={openSettings}
+            data-menu-toggle
+            aria-haspopup="menu"
+            aria-expanded={menu === "settings"}
+            aria-label="Pengaturan pemutar"
+            title="Kualitas, kecepatan, subtitle"
+          >
+            <Settings2 class="size-5" />
+            {#if showQualityText}
+              <span class="text-xs font-semibold">{qualityLabel(currentFile.label)}{rate !== 1 ? ` · ${rateLabel(rate)}` : ""}</span>
+            {:else if qualityBadge || rate !== 1}
+              <span class="absolute right-0.5 top-1 rounded bg-accent px-1 text-[9px] font-bold leading-[13px] text-white">{rate !== 1 ? rateLabel(rate) : qualityBadge}</span>
             {/if}
-          </div>
-
-          <!-- Resolusi -->
-          <div class="relative">
-            <button
-              class="flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-white/80 hover:bg-white/10 hover:text-white"
-              onclick={() => (menu = menu === "quality" ? null : "quality")}
-              aria-label="Resolusi"
-              title="Resolusi"
-            >
-              <Settings2 class="size-5" />
-              <span class="text-xs">{qualityLabel(currentFile.label)}</span>
-            </button>
-            {#if menu === "quality"}
-              <div class="absolute bottom-12 right-0 w-60 rounded-xl bg-black/90 p-1 ring-1 ring-white/10 backdrop-blur" transition:fly={{ y: 6, duration: 180 }}>
-                <p class="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-white/50">Resolusi</p>
-                {#each qualityRows as row (row.label)}
-                  {const job = $derived(jobs.find((j) => j.quality === row.label))}
-                  {#if row.file}
-                    {const file = $derived(row.file)}
-                    <button class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => switchFile(file)}>
-                      <span class="w-4">{#if currentFile.filePath === file.filePath}<Check class="size-4 text-accent" />{/if}</span>
-                      <span class="flex-1">{qualityLabel(row.label)}</span>
-                    </button>
-                  {:else}
-                    <button
-                      class="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-white/40 hover:bg-white/10 hover:text-white/75 disabled:pointer-events-none"
-                      onclick={() => downloadQuality(row.label)}
-                      disabled={!!job}
-                      title={job ? "Sedang diunduh" : `Unduh ${qualityLabel(row.label)}`}
-                    >
-                      <span class="w-4"></span>
-                      <span class="flex-1">{qualityLabel(row.label)}</span>
-                      {#if job}
-                        <span class="flex items-center gap-1 text-xs tabular-nums text-white/70">
-                          <LoaderCircle class="size-3.5 animate-spin" />{job.status === "queued" ? "antre" : `${Math.floor(job.progress)}%`}
-                        </span>
-                      {:else}
-                        <Download class="size-4" />
-                      {/if}
-                    </button>
-                  {/if}
-                {/each}
-                <p class="px-3 pb-2 pt-1 text-[11px] leading-snug text-white/40">Abu-abu berarti belum diunduh. Klik untuk mengunduh resolusi itu.</p>
-              </div>
-            {/if}
-          </div>
-
-          {#if pipSupported && !audioOnly}
+          </button>
+          {#if pipSupported && !audioOnly && showPip}
             <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={togglePip} aria-label="Picture in Picture" title="Picture in Picture (P)">
               <PictureInPicture2 class="size-5" />
             </button>
           {/if}
-          <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Perkecil ke menu kiri" title="Perkecil ke menu kiri, tetap diputar">
-            <PanelLeftClose class="size-5" />
-          </button>
+          {#if showMinBtn}
+            <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Perkecil ke menu kiri" title="Perkecil ke menu kiri, tetap diputar">
+              <PanelLeftClose class="size-5" />
+            </button>
+          {/if}
           <button
             class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white"
             onclick={toggleFullscreen}
@@ -1336,7 +1547,7 @@
       </div>
       {#if !watch}
         <p class="mt-2 text-center text-[11px] text-white/40">
-        Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc keluar dari layar penuh
+        Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · klik kanan untuk menu · Esc keluar dari layar penuh
       </p>
       {/if}
     </div>
@@ -1421,7 +1632,7 @@
             </div>
           {/if}
           <p class="mt-4 text-[11px] text-muted/70">
-            Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · Esc kembali
+            Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · klik kanan untuk menu · Esc kembali
           </p>
         </div>
       {/if}
@@ -1464,7 +1675,11 @@
         <div class="flex flex-col gap-2">
           {#each others as v (v.id)}
             {const thumb = $derived(api.fileSrc(v.thumbnailPath))}
-            <button class="flex gap-3 rounded-xl p-1.5 text-left transition-colors hover:bg-fg/5" onclick={() => store.play(v, watchList)}>
+            <button
+              class="flex gap-3 rounded-xl p-1.5 text-left transition-colors hover:bg-fg/5"
+              onclick={() => store.play(v, watchList)}
+              oncontextmenu={(e) => store.openContextMenu(e, videoMenu(v, { play: () => store.play(v, watchList) }))}
+            >
               <div class="relative aspect-video w-40 shrink-0 overflow-hidden rounded-lg bg-fg/5">
                 {#if thumb}
                   <img src={thumb} alt="" class="size-full object-cover" loading="lazy" />
