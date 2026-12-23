@@ -23,6 +23,39 @@ import type {
 } from "./types";
 import { formatBytes } from "./format";
 import { sharedVideo } from "./media";
+import type { Component } from "svelte";
+
+/** Satu baris di menu klik kanan / menu titik tiga. "sep" = garis pemisah. */
+export type MenuItem =
+  | "sep"
+  | {
+      label: string;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      icon?: Component<any>;
+      action: () => void;
+      danger?: boolean;
+      disabled?: boolean;
+      /** Tanda centang (untuk pilihan nyala/mati). */
+      checked?: boolean;
+    };
+
+export interface OpenMenu {
+  items: MenuItem[];
+  /** Klik kanan: menu muncul di titik ini. */
+  x: number;
+  y: number;
+  /** Menu titik tiga: menu menempel pada tombol ini (di bawahnya, atau di atasnya bila tidak muat). */
+  anchor?: DOMRect;
+  /** Penanda tombol pembuka, supaya klik kedua pada tombol yang sama menutup menu. */
+  key?: string;
+}
+
+/** Dialog koleksi bersama: bisa dibuka dari halaman Koleksi, menu kiri, atau klik kanan. */
+export type CollectionDialog =
+  | { kind: "create"; parentId: number | null }
+  | { kind: "rename"; collection: Collection }
+  | { kind: "move"; collection: Collection }
+  | { kind: "delete"; collection: Collection };
 
 /**
  * - `watch`: halaman tonton (video + daftar video lain), menu kiri tetap terlihat.
@@ -92,6 +125,16 @@ class AppStore {
   player = $state<{ video: Video; queue: Video[]; mode: PlayerMode; resume?: boolean } | null>(null);
   /** Ulangi semua: setelah video terakhir di daftar, kembali ke video pertama. */
   repeatAll = $state(localStorage.getItem("ttk.repeatAll") === "1");
+  /** Ulangi video ini terus-menerus (tidak bisa nyala bersamaan dengan "ulangi semua"). */
+  repeatOne = $state(localStorage.getItem("ttk.repeatOne") === "1");
+  /** Menu klik kanan / titik tiga yang sedang terbuka (hanya satu sekaligus). */
+  menu = $state<OpenMenu | null>(null);
+  /** Menu terakhir yang ditutup karena klik di luar: tombol pembukanya tidak langsung membukanya lagi. */
+  menuClosed: { key?: string; at: number } = { at: 0 };
+  collectionDialog = $state<CollectionDialog | null>(null);
+  /** Video yang sedang dipilihkan koleksinya / akan dihapus (dialog bersama). */
+  collecting = $state<Video | null>(null);
+  deleting = $state<Video | null>(null);
   /** Tinggi pemutar yang disimpan di menu kiri, supaya ruangnya di menu pas. */
   dockHeight = $state(0);
   /** Video yang detail berkasnya sedang ditampilkan. */
@@ -646,6 +689,66 @@ class AppStore {
   setRepeatAll(on: boolean) {
     this.repeatAll = on;
     localStorage.setItem("ttk.repeatAll", on ? "1" : "0");
+    if (on && this.repeatOne) this.setRepeatOne(false);
+  }
+
+  setRepeatOne(on: boolean) {
+    this.repeatOne = on;
+    localStorage.setItem("ttk.repeatOne", on ? "1" : "0");
+    if (on && this.repeatAll) this.setRepeatAll(false);
+  }
+
+  /** Buka menu klik kanan di posisi kursor. */
+  openContextMenu(e: MouseEvent, items: MenuItem[]) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!items.length) return;
+    this.menu = { items, x: e.clientX, y: e.clientY };
+  }
+
+  /** Buka menu yang menempel pada tombol (mis. titik tiga). Klik lagi pada tombol yang sama menutupnya. */
+  openMenuAt(button: HTMLElement, key: string, items: MenuItem[]) {
+    if (this.menu?.key === key) {
+      this.menu = null;
+      return;
+    }
+    // Tombol ini baru saja menutup menunya lewat "klik di luar": jangan langsung dibuka lagi.
+    if (this.menuClosed.key === key && performance.now() - this.menuClosed.at < 400) return;
+    const r = button.getBoundingClientRect();
+    this.menu = { items, x: r.right, y: r.bottom, anchor: r, key };
+  }
+
+  closeMenu(byOutsideClick = false) {
+    if (byOutsideClick && this.menu) this.menuClosed = { key: this.menu.key, at: performance.now() };
+    this.menu = null;
+  }
+
+  /** Putar semua video di koleksi (beserta subkoleksinya) dari awal. */
+  async playCollection(c: Collection) {
+    try {
+      const videos = await api.listVideos({ search: "", channel: null, favoritesOnly: false, collectionId: c.id, sort: "manual" });
+      if (!videos.length) {
+        this.toast({ tone: "info", title: "Koleksi ini masih kosong" });
+        return;
+      }
+      this.play(videos[0], videos);
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
+  /** Kirim koleksi utuh (beserta subkoleksi) ke perangkat lain. */
+  async shareCollection(c: Collection) {
+    try {
+      const videos = await api.listVideos({ search: "", channel: null, favoritesOnly: false, collectionId: c.id, sort: "manual" });
+      if (!videos.length) {
+        this.toast({ tone: "info", title: "Koleksi ini masih kosong" });
+        return;
+      }
+      this.sharing = { videos, collection: c };
+    } catch (e) {
+      this.error(e);
+    }
   }
 
   stopPlayer() {

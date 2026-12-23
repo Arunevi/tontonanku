@@ -1,18 +1,16 @@
 <script lang="ts">
-  import { Check, EllipsisVertical, FolderPlus, Heart, Info, ListEnd, ListStart, Music, Pencil, Play, Send, Trash2 } from "@lucide/svelte";
+  import { Check, EllipsisVertical, Heart, Music, Play } from "@lucide/svelte";
   import { store } from "../store.svelte";
   import { api } from "../api";
   import { formatBytes, formatDuration, formatRelative, resolutionLabel } from "../format";
   import type { Video } from "../types";
   import { beginDrag, drag } from "../drag.svelte";
+  import { videoMenu } from "../menus";
 
   let {
     video,
     onplay,
     onfavorite,
-    oncollect,
-    ondelete,
-    oninspect,
     reorderable = false,
     selecting = false,
     selected = false,
@@ -21,9 +19,6 @@
     video: Video;
     onplay: () => void;
     onfavorite: () => void;
-    oncollect: () => void;
-    ondelete: () => void;
-    oninspect: () => void;
     /** Boleh dijadikan sasaran untuk mengatur urutan dengan drag. */
     reorderable?: boolean;
     /** Mode pilih: klik memilih video, bukan memutarnya. */
@@ -40,7 +35,14 @@
 
   let hovering = $state(false);
   let previewing = $state(false);
-  let menuOpen = $state(false);
+  const menuKey = $derived(`video:${video.id}`);
+  const menuOpen = $derived(store.menu?.key === menuKey);
+  /** Isi menu titik tiga dan klik kanan (sama). */
+  const items = () =>
+    videoMenu(video, {
+      play: selecting ? undefined : onplay,
+      collection: store.route === "gallery" ? (store.collections.find((c) => c.id === store.filter.collectionId) ?? null) : null,
+    });
   let videoEl = $state<HTMLVideoElement>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -79,9 +81,10 @@
   onpointerdown={(e) => !selecting && beginDrag(e, video)}
   ondragstart={(e) => e.preventDefault()}
   onmouseenter={enter}
-  onmouseleave={() => {
+  onmouseleave={leave}
+  oncontextmenu={(e) => {
     leave();
-    menuOpen = false;
+    store.openContextMenu(e, items());
   }}
 >
   <button
@@ -178,69 +181,15 @@
         {video.channel || "Tanpa kanal"} · {formatRelative(video.downloadedAt)} · {formatBytes(totalSize, 0)}
       </p>
     </div>
-    <div class="relative">
-      <button
-        class="icon-btn size-8 opacity-0 transition-opacity group-hover:opacity-100 {menuOpen ? 'opacity-100' : ''}"
-        onclick={() => (menuOpen = !menuOpen)}
-        aria-label="Menu lainnya"
-      >
-        <EllipsisVertical class="size-4" />
-      </button>
-      {#if menuOpen}
-        <div class="absolute right-0 top-9 z-30 w-56 overflow-hidden rounded-xl border border-line bg-elevated p-1 shadow-card animate-fade-up">
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
-            onclick={() => {
-              menuOpen = false;
-              store.playNextInQueue(video);
-            }}><ListStart class="size-4 text-muted" /> Putar berikutnya</button
-          >
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
-            onclick={() => {
-              menuOpen = false;
-              store.addToQueue(video);
-            }}><ListEnd class="size-4 text-muted" /> Tambah ke antrean</button
-          >
-          <div class="my-1 h-px bg-line"></div>
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
-            onclick={() => {
-              menuOpen = false;
-              store.renaming = video;
-            }}><Pencil class="size-4 text-muted" /> Ganti nama</button
-          >
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
-            onclick={() => {
-              menuOpen = false;
-              store.sharing = { videos: [video] };
-            }}><Send class="size-4 text-muted" /> Kirim ke perangkat lain</button
-          >
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
-            onclick={() => {
-              menuOpen = false;
-              oninspect();
-            }}><Info class="size-4 text-muted" /> Detail berkas</button
-          >
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] hover:bg-fg/5"
-            onclick={() => {
-              menuOpen = false;
-              oncollect();
-            }}><FolderPlus class="size-4 text-muted" /> Simpan ke koleksi</button
-          >
-          <button
-            class="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] text-accent hover:bg-accent-soft"
-            onclick={() => {
-              menuOpen = false;
-              ondelete();
-            }}><Trash2 class="size-4" /> Hapus video</button
-          >
-        </div>
-      {/if}
-    </div>
+    <button
+      class="icon-btn size-8 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 {menuOpen ? 'opacity-100' : ''}"
+      onclick={(e) => store.openMenuAt(e.currentTarget, menuKey, items())}
+      aria-label="Menu lainnya"
+      aria-haspopup="menu"
+      aria-expanded={menuOpen}
+    >
+      <EllipsisVertical class="size-4" />
+    </button>
   </div>
   {#if dropSide}
     <div

@@ -26,7 +26,7 @@
   import { api } from "../api";
   import { copyText, errorReport } from "../clipboard";
   import { errorTitle, formatBytes, formatEta, formatRelative, formatSpeed, qualityChoices, qualityLabel, subtitleLabel, toAppError } from "../format";
-  import { store } from "../store.svelte";
+  import { store, type MenuItem } from "../store.svelte";
   import type { AppError, DownloadJob, Entry, InspectResult, Quality } from "../types";
   import PlaylistDialog from "../components/PlaylistDialog.svelte";
   import ResolutionDialog from "../components/ResolutionDialog.svelte";
@@ -135,6 +135,38 @@
     } catch {
       store.toast({ tone: "info", title: "Tidak bisa membaca clipboard", message: "Tempel manual dengan ⌘V." });
     }
+  }
+
+  /** Menu klik kanan untuk satu unduhan. */
+  function jobMenu(job: DownloadJob): MenuItem[] {
+    const running = job.status === "running" || job.status === "processing";
+    const items: MenuItem[] = [];
+    if (job.status === "completed" && job.videoId) {
+      items.push({
+        label: "Putar",
+        icon: Play,
+        action: () =>
+          api
+            .getVideo(job.videoId)
+            .then((v) => store.play(v))
+            .catch((e) => store.error(e, "Video tidak ditemukan di galeri")),
+      });
+    }
+    if (job.status === "paused") items.push({ label: "Lanjutkan sekarang", icon: Play, action: () => store.resumeDownloads([job.id]) });
+    if (job.status === "failed" || job.status === "canceled") items.push({ label: "Coba lagi", icon: RotateCcw, action: () => act(() => api.retryDownload(job.id)) });
+    if (/^https?:\/\//.test(job.url)) {
+      items.push({
+        label: "Salin tautan",
+        icon: Link2,
+        action: async () => store.toast((await copyText(job.url)) ? { tone: "success", title: "Tautan disalin" } : { tone: "error", title: "Tautan gagal disalin" }, 2500),
+      });
+    }
+    if (job.status === "failed" && job.error) items.push({ label: "Salin pesan error", icon: Copy, action: () => copyError(job) });
+    if (running || job.status === "queued" || job.status === "paused") {
+      if (items.length) items.push("sep");
+      items.push({ label: "Batalkan unduhan", icon: X, danger: true, action: () => act(() => api.cancelDownload(job.id)) });
+    }
+    return items;
   }
 
   async function act(fn: () => Promise<void>) {
@@ -251,7 +283,12 @@
     <ul class="mt-4 flex flex-col gap-3">
       {#each jobs as job (job.id)}
         {const running = $derived(job.status === "running" || job.status === "processing")}
-        <li class="card flex flex-wrap items-center gap-3 p-3 sm:flex-nowrap sm:gap-4 sm:p-4" animate:flip={{ duration: 300 }} in:fly={{ y: 8, duration: 250 }}>
+        <li
+          class="card flex flex-wrap items-center gap-3 p-3 sm:flex-nowrap sm:gap-4 sm:p-4"
+          animate:flip={{ duration: 300 }}
+          in:fly={{ y: 8, duration: 250 }}
+          oncontextmenu={(e) => store.openContextMenu(e, jobMenu(job))}
+        >
           <div
             class="grid size-10 shrink-0 place-items-center rounded-xl sm:size-11
               {job.status === 'failed'

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { ArrowDownWideNarrow, CheckCheck, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Send, SquareCheckBig, Tv, X } from "@lucide/svelte";
-  import { childrenOf, descendantIds, pathOf } from "../collections";
-  import Modal from "../components/Modal.svelte";
+  import { descendantIds, pathOf } from "../collections";
   import { api, isAndroid } from "../api";
   import { formatDuration } from "../format";
   import { store } from "../store.svelte";
@@ -9,8 +8,6 @@
   import { fade, fly } from "svelte/transition";
   import { onDrop } from "../drag.svelte";
   import VideoCard from "../components/VideoCard.svelte";
-  import CollectionPicker from "../components/CollectionPicker.svelte";
-  import DeleteDialog from "../components/DeleteDialog.svelte";
 
   let videos = $state<Video[]>([]);
   /** Mode pilih banyak video (untuk dikirim ke perangkat lain). */
@@ -35,8 +32,6 @@
     store.sharing = { videos, collection };
   }
   let loading = $state(true);
-  let collecting = $state<Video | null>(null);
-  let deleting = $state<Video | null>(null);
   let searchEl = $state<HTMLInputElement>();
   let searchText = $state(store.filter.search);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -98,24 +93,7 @@
   const collection = $derived(store.collections.find((c) => c.id === store.filter.collectionId) ?? null);
   const crumbs = $derived(collection ? pathOf(store.collections, collection.id) : []);
   const subCount = $derived(collection ? descendantIds(store.collections, collection.id).size - 1 : 0);
-  const directChildren = $derived(collection ? childrenOf(store.collections, collection.id) : []);
 
-  let creatingSub = $state(false);
-  let subName = $state("");
-
-  async function createSub(e: SubmitEvent) {
-    e.preventDefault();
-    if (!collection || !subName.trim()) return;
-    try {
-      await api.createCollection(subName, collection.id);
-      store.toast({ tone: "success", title: "Subkoleksi dibuat", message: `${subName.trim()} di dalam ${collection.name}` });
-      subName = "";
-      creatingSub = false;
-      await store.refreshMeta();
-    } catch (err) {
-      store.error(err);
-    }
-  }
   const isDefaultView = $derived(
     !store.filter.search && !store.filter.channel && !store.filter.favoritesOnly && store.filter.collectionId == null,
   );
@@ -261,7 +239,7 @@
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.play(videos[0], videos)}>
             <ListVideo class="size-4" /> Putar semua
           </button>
-          <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
+          <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => collection && (store.collectionDialog = { kind: "create", parentId: collection.id })} title="Buat koleksi di dalam {collection.name}">
             <FolderPlus class="size-4" /> Subkoleksi
           </button>
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={shareCollection} title="Kirim seluruh koleksi ke perangkat lain di jaringan yang sama">
@@ -327,7 +305,7 @@
   {/if}
   {#if collection && !hero}
     <div class="ml-auto flex shrink-0 gap-2">
-      <button class="btn-soft" onclick={() => (creatingSub = true)} title="Buat koleksi di dalam {collection.name}">
+      <button class="btn-soft" onclick={() => collection && (store.collectionDialog = { kind: "create", parentId: collection.id })} title="Buat koleksi di dalam {collection.name}">
         <FolderPlus class="size-4" /> Subkoleksi
       </button>
       <button class="btn-soft" onclick={shareCollection} disabled={!videos.length} title="Kirim seluruh koleksi ke perangkat lain di jaringan yang sama">
@@ -443,9 +421,6 @@
         video={v}
         onplay={() => store.play(v, videos)}
         onfavorite={() => store.toggleFavorite(v)}
-        oncollect={() => (collecting = v)}
-        ondelete={() => (deleting = v)}
-        oninspect={() => (store.inspecting = v)}
         reorderable={reorderable && !selecting}
         {selecting}
         selected={picked.has(v.id)}
@@ -472,23 +447,4 @@
   </div>
 {/if}
 
-{#if creatingSub && collection}
-  <Modal title="Subkoleksi baru di {collection.name}" onclose={() => (creatingSub = false)}>
-    {#if directChildren.length}
-      <p class="-mt-2 mb-3 text-xs text-muted">Sudah ada: {directChildren.map((c) => c.name).join(", ")}</p>
-    {/if}
-    <form class="flex gap-2" onsubmit={createSub}>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input class="input h-10" bind:value={subName} placeholder="mis. nama band" maxlength="80" autofocus />
-      <button class="btn-primary h-10 shrink-0" type="submit" disabled={!subName.trim()}>Buat</button>
-    </form>
-    <p class="mt-3 text-xs text-muted">Video di subkoleksi ikut tampil saat {collection.name} dibuka.</p>
-  </Modal>
-{/if}
 
-{#if collecting}
-  <CollectionPicker video={collecting} onclose={() => (collecting = null)} />
-{/if}
-{#if deleting}
-  <DeleteDialog video={deleting} onclose={() => (deleting = null)} />
-{/if}
