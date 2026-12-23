@@ -10,8 +10,6 @@ import android.view.View
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.yausername.ffmpeg.FFmpeg
-import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
 
 class MainActivity : TauriActivity() {
@@ -47,37 +45,60 @@ class MainActivity : TauriActivity() {
   }
 
   /**
-   * Python + yt-dlp, ffmpeg dan QuickJS dibawa di APK (pustaka youtubedl-android).
-   * Lokasinya diberikan ke kode Rust lewat variabel lingkungan; arsipnya dibuka di latar
-   * (hanya lama saat pertama dibuka), lalu berkas penanda "ttk-ready" ditulis.
+   * Python + yt-dlp, ffmpeg dan QuickJS dibawa di APK (berkas dari pustaka youtubedl-android).
+   * Lokasinya diberikan ke kode Rust lewat variabel lingkungan. Rust membuka arsip Python dan
+   * ffmpeg sendiri; di sini hanya yt-dlp yang disalin dari sumber daya APK, lalu penanda
+   * "ttk-ytdlp" ditulis. Kelas Java pustaka itu sengaja tidak dipakai: di HP sungguhan
+   * kelasnya gagal dimuat (ExceptionInInitializerError).
    */
   private fun prepareTools() {
-    val toolsDir = File(noBackupFilesDir, YoutubeDL.baseName)
+    val toolsDir = File(noBackupFilesDir, "youtubedl-android")
     toolsDir.mkdirs()
-    val ready = File(toolsDir, "ttk-ready")
     val error = File(toolsDir, "ttk-error")
+    val marker = File(toolsDir, "ttk-ytdlp")
+    val stamp = "${BuildConfig.VERSION_NAME}:${BuildConfig.VERSION_CODE}"
     try {
       Os.setenv("TONTONANKU_NATIVE_DIR", applicationInfo.nativeLibraryDir, true)
       Os.setenv("TONTONANKU_TOOLS_DIR", toolsDir.absolutePath, true)
       Os.setenv("TONTONANKU_CACHE_DIR", cacheDir.absolutePath, true)
+      Os.setenv("TONTONANKU_APP_STAMP", stamp, true)
       Os.setenv("TONTONANKU_DEVICE_NAME", deviceName(), true)
     } catch (e: Exception) {
       Log.e(TAG, "setenv gagal", e)
     }
-    // Setelah APK diperbarui, arsipnya mungkin perlu dibuka ulang: penanda versi lama dihapus.
-    val stamp = "${BuildConfig.VERSION_NAME}:${BuildConfig.VERSION_CODE}"
-    if (ready.exists() && ready.readText() != stamp) ready.delete()
     error.delete()
     Thread {
       try {
-        YoutubeDL.getInstance().init(applicationContext)
-        FFmpeg.getInstance().init(applicationContext)
-        ready.writeText(stamp)
+        val ytdlp = File(File(toolsDir, "yt-dlp"), "yt-dlp")
+        if (!ytdlp.isFile || !marker.isFile || marker.readText() != stamp) {
+          marker.delete()
+          ytdlp.parentFile?.mkdirs()
+          val id = resources.getIdentifier("ytdlp", "raw", packageName)
+          require(id != 0) { "yt-dlp tidak ada di APK" }
+          val tmp = File(ytdlp.parentFile, "yt-dlp.tmp")
+          resources.openRawResource(id).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+          if (!tmp.renameTo(ytdlp)) {
+            tmp.copyTo(ytdlp, overwrite = true)
+            tmp.delete()
+          }
+          marker.writeText(stamp)
+        }
       } catch (e: Throwable) {
-        Log.e(TAG, "alat pengunduh gagal disiapkan", e)
-        error.writeText(e.message ?: e.javaClass.simpleName)
+        Log.e(TAG, "yt-dlp gagal disalin", e)
+        error.writeText(describe(e))
       }
     }.start()
+  }
+
+  /** Pesan galat beserta penyebabnya, supaya laporan dari HP bisa dilacak. */
+  private fun describe(e: Throwable): String {
+    val parts = mutableListOf<String>()
+    var t: Throwable? = e
+    while (t != null && parts.size < 4) {
+      parts.add(listOfNotNull(t.javaClass.simpleName, t.message).joinToString(": "))
+      t = t.cause
+    }
+    return parts.joinToString(" ← ")
   }
 
   private fun deviceName(): String {
