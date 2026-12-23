@@ -126,7 +126,7 @@
   const statusLabel: Record<SubscriptionItem["status"], string> = { seen: "", new: "Baru", queued: "Diunduh", skipped: "Diabaikan" };
 </script>
 
-<header class="flex items-end justify-between gap-6 pt-4">
+<header class="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 pt-4">
   <div>
     <h1 class="page-title">Langganan</h1>
     <p class="mt-1 text-sm text-muted">Kanal dan playlist diperiksa setiap 3 jam selama TontonanKu terbuka.</p>
@@ -138,9 +138,9 @@
   {/if}
 </header>
 
-<form class="card mt-8 p-5" onsubmit={add}>
-  <div class="flex gap-3">
-    <div class="relative flex-1">
+<form class="card mt-8 p-4 md:p-5" onsubmit={add}>
+  <div class="flex flex-col gap-3 sm:flex-row">
+    <div class="relative min-w-0 flex-1">
       <Rss class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
       <input class="input h-11 pl-10" bind:value={url} placeholder="Alamat kanal atau playlist, mis. https://www.youtube.com/@namakanal" />
     </div>
@@ -190,11 +190,11 @@
   {/if}
   {#each subs as s (s.id)}
     <div class="card">
-      <div class="flex items-center gap-4 p-4">
+      <div class="flex flex-wrap items-center gap-3 p-3 sm:flex-nowrap sm:gap-4 sm:p-4">
         <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
           {#if s.kind === "channel"}<Tv class="size-5" />{:else}<ListVideo class="size-5" />{/if}
         </span>
-        <button class="min-w-0 flex-1 text-left" onclick={() => toggleOpen(s.id)}>
+        <button class="min-w-0 flex-1 basis-[calc(100%-3.25rem)] text-left sm:basis-0" onclick={() => toggleOpen(s.id)}>
           <p class="flex items-center gap-2 truncate font-semibold">
             {s.title}
             {#if s.newCount}<span class="rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold text-white">{s.newCount} baru</span>{/if}

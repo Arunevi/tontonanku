@@ -187,10 +187,10 @@
   <div class="mt-8"><ToolsSetup compact /></div>
 {/if}
 
-<form class="card relative mt-8 overflow-hidden p-6 {toolsReady ? '' : 'pointer-events-none opacity-50'}" onsubmit={submit}>
+<form class="card relative mt-8 overflow-hidden p-4 md:p-6 {toolsReady ? '' : 'pointer-events-none opacity-50'}" onsubmit={submit}>
   <div class="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-accent/20 blur-3xl"></div>
-  <div class="relative flex gap-3">
-    <div class="relative flex-1">
+  <div class="relative flex flex-col gap-3 sm:flex-row">
+    <div class="relative min-w-0 flex-1">
       <Link2 class="pointer-events-none absolute left-4 top-1/2 size-[18px] -translate-y-1/2 text-muted" />
       <input
         class="input h-13 pl-11 pr-28 text-[15px] {inputError ? '!border-accent/70 !ring-accent/15 ring-4' : ''}"
@@ -205,7 +205,7 @@
         <ClipboardPaste class="size-4" /> Tempel
       </button>
     </div>
-    <button class="btn-primary h-13 px-7 text-[15px]" type="submit" disabled={busy || !toolsReady}>
+    <button class="btn-primary h-13 w-full px-7 text-[15px] sm:w-auto" type="submit" disabled={busy || !toolsReady}>
       {#if busy}
         <LoaderCircle class="size-4 animate-spin" /> Membaca tautan…
       {:else}
@@ -229,14 +229,14 @@
         {#if qualities.includes(q)}<Check class="size-3.5" />{/if}{qualityLabel(q)}
       </button>
     {/each}
-    <span class="ml-auto text-xs text-muted">Bisa pilih lebih dari satu. Video diutamakan H.264 + AAC (MP4).</span>
+    <span class="w-full text-xs text-muted sm:ml-auto sm:w-auto">Bisa pilih lebih dari satu. Video diutamakan H.264 + AAC (MP4).</span>
   </div>
 </form>
 
 <section class="mt-10">
-  <div class="flex items-center gap-6">
+  <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
     <h2 class="font-display text-lg font-semibold">Antrean</h2>
-    <div class="flex gap-4 text-xs text-muted">
+    <div class="flex flex-wrap gap-x-4 gap-y-1 whitespace-nowrap text-xs text-muted">
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-accent"></span>{stats.active} berjalan</span>
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-amber-400"></span>{stats.queued} menunggu</span>
       {#if stats.paused}
@@ -244,7 +244,7 @@
       {/if}
       <span class="flex items-center gap-1.5"><span class="size-2 rounded-full bg-emerald-500"></span>{stats.done} selesai</span>
     </div>
-    <div class="ml-auto flex gap-1">
+    <div class="flex w-full flex-wrap gap-1 sm:ml-auto sm:w-auto">
       {#if stats.paused}
         <button class="btn-soft h-8 px-3 text-xs" onclick={() => store.resumeDownloads([])}>
           <Play class="size-3.5" /> Lanjutkan semua ({stats.paused})
@@ -284,13 +284,13 @@
       {#each jobs as job (job.id)}
         {const running = $derived(job.status === "running" || job.status === "processing")}
         <li
-          class="card flex items-center gap-4 p-4"
+          class="card flex flex-wrap items-center gap-3 p-3 sm:flex-nowrap sm:gap-4 sm:p-4"
           animate:flip={{ duration: 300 }}
           in:fly={{ y: 8, duration: 250 }}
           oncontextmenu={(e) => store.openContextMenu(e, jobMenu(job))}
         >
           <div
-            class="grid size-11 shrink-0 place-items-center rounded-xl
+            class="grid size-10 shrink-0 place-items-center rounded-xl sm:size-11
               {job.status === 'failed'
               ? 'bg-accent-soft text-accent'
               : job.status === 'completed'
@@ -328,7 +328,7 @@
                 </div>
                 <span class="w-12 text-right text-xs font-semibold tabular-nums">{job.status === "queued" || job.status === "paused" ? "" : `${Math.floor(job.progress)}%`}</span>
               </div>
-              <div class="mt-1.5 flex gap-4 text-xs text-muted tabular-nums">
+              <div class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 whitespace-nowrap text-xs text-muted tabular-nums sm:gap-x-4">
                 <span>{job.stage}</span>
                 {#if job.status === "running"}
                   <span>{formatBytes(job.downloadedBytes)}{job.totalBytes ? ` / ${formatBytes(job.totalBytes)}` : ""}</span>
@@ -344,7 +344,7 @@
             {/if}
           </div>
 
-          <div class="flex shrink-0 gap-1">
+          <div class="flex w-full shrink-0 justify-end gap-1 empty:hidden sm:w-auto">
             {#if job.status === "failed" && job.error}
               <button class="btn-ghost h-9 px-3 text-xs text-muted" onclick={() => copyError(job)} title="Salin pesan error dan log">
                 {#if copiedId === job.id}<Check class="size-3.5" /> Tersalin{:else}<Copy class="size-3.5" /> Salin{/if}
@@ -374,13 +374,13 @@
 
 {#if store.subtitleJobs.length}
   <section class="mt-10">
-    <div class="flex items-center gap-3">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <h2 class="font-display text-lg font-semibold">Antrean subtitle</h2>
       <span class="text-xs text-muted">Subtitle yang gagal diunduh dicoba lagi otomatis.</span>
     </div>
     <ul class="mt-4 flex flex-col gap-2">
       {#each store.subtitleJobs as sj (sj.videoId + sj.langs)}
-        <li class="card flex items-center gap-4 px-4 py-3">
+        <li class="card flex flex-wrap items-center gap-3 px-3 py-3 sm:flex-nowrap sm:gap-4 sm:px-4">
           <div class="grid size-9 shrink-0 place-items-center rounded-xl bg-fg/5 text-muted">
             {#if sj.status === "running"}<LoaderCircle class="size-4 animate-spin text-accent" />{:else}<Captions class="size-4" />{/if}
           </div>
