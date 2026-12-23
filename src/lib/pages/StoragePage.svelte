@@ -185,7 +185,7 @@
   ];
 </script>
 
-<header class="flex items-end justify-between gap-6 pt-4">
+<header class="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 pt-4">
   <div>
     <h1 class="page-title">Penyimpanan</h1>
     <p class="mt-1 text-sm text-muted">Lihat apa yang memakan ruang, lalu kosongkan yang tidak perlu.</p>
@@ -198,7 +198,7 @@
 {#if !data && loading}
   <p class="mt-8 flex items-center gap-2 text-sm text-muted"><LoaderCircle class="size-4 animate-spin" /> Menghitung ukuran berkas…</p>
 {:else if data}
-  <section class="card mt-8 p-6">
+  <section class="card mt-8 p-4 md:p-6">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <p class="text-xs font-semibold uppercase tracking-wider text-muted">Dipakai TontonanKu</p>
@@ -214,7 +214,7 @@
         <div class="h-full bg-accent" style="width: {disk.pct(disk.ttk)}" title="TontonanKu {formatBytes(disk.ttk, 1)}"></div>
         <div class="h-full bg-fg/30" style="width: {disk.pct(disk.other)}" title="Lainnya {formatBytes(disk.other, 1)}"></div>
       </div>
-      <div class="mt-2 flex gap-5 text-xs text-muted">
+      <div class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
         <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-full bg-accent"></span> TontonanKu</span>
         <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-full bg-fg/30"></span> Aplikasi dan berkas lain</span>
         <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-full bg-fg/10"></span> Kosong</span>
@@ -233,11 +233,11 @@
             onclick={() => (channel = channel === name ? null : name)}
             title={channel === name ? "Tampilkan semua kanal" : `Tampilkan hanya ${name}`}
           >
-            <span class="w-40 shrink-0 truncate {channel === name ? 'font-semibold text-accent' : ''}">{name}</span>
+            <span class="w-28 shrink-0 truncate sm:w-40 {channel === name ? 'font-semibold text-accent' : ''}">{name}</span>
             <span class="h-2 flex-1 overflow-hidden rounded-full bg-fg/5">
               <span class="block h-full rounded-full bg-accent/70" style="width: {(size / maxChannel) * 100}%"></span>
             </span>
-            <span class="w-20 shrink-0 text-right tabular-nums text-muted">{formatBytes(size, 1)}</span>
+            <span class="w-16 shrink-0 text-right tabular-nums text-muted sm:w-20">{formatBytes(size, 1)}</span>
           </button>
         {/each}
       </div>
@@ -247,7 +247,7 @@
   {#if data.orphans.length}
     <section class="card mt-6 p-5">
       <div class="flex flex-wrap items-center gap-3">
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 basis-full sm:basis-0">
           <p class="font-semibold">Berkas sisa · {formatBytes(data.orphansSize, 1)}</p>
           <p class="mt-0.5 text-[13px] text-muted">Ada di folder TontonanKu tetapi bukan milik video di galeri, mis. sisa unduhan yang terhenti.</p>
         </div>
@@ -299,9 +299,9 @@
     {/if}
     {#each list as v (v.id)}
       {const thumb = $derived(api.fileSrc(v.thumbnailPath))}
-      <div class="flex items-center gap-3 border-b border-line/60 px-4 py-2.5 last:border-0 {selected.has(v.id) ? 'bg-accent-soft/50' : ''}">
+      <div class="flex items-center gap-2 border-b border-line/60 px-3 py-2.5 last:border-0 sm:gap-3 sm:px-4 {selected.has(v.id) ? 'bg-accent-soft/50' : ''}">
         <input type="checkbox" checked={selected.has(v.id)} onchange={() => toggle(v.id)} class="size-4 shrink-0 accent-[var(--accent)]" aria-label="Pilih {v.title}" />
-        <button class="relative aspect-video w-24 shrink-0 overflow-hidden rounded-lg bg-fg/5" onclick={() => playVideo(v.id)} aria-label="Putar {v.title}">
+        <button class="relative aspect-video w-16 shrink-0 overflow-hidden sm:w-24 rounded-lg bg-fg/5" onclick={() => playVideo(v.id)} aria-label="Putar {v.title}">
           {#if thumb}<img src={thumb} alt="" class="size-full object-cover" loading="lazy" />{:else}<span class="grid size-full place-items-center"><Music class="size-4 text-muted" /></span>{/if}
           {#if v.watched > 0.02}<span class="absolute inset-x-0 bottom-0 h-0.5 bg-white/20"><span class="block h-full bg-accent" style="width: {v.watched * 100}%"></span></span>{/if}
         </button>
@@ -327,13 +327,13 @@
             {/each}
           </div>
         </div>
-        <span class="w-20 shrink-0 text-right text-[13px] font-semibold tabular-nums">{formatBytes(v.totalSize, 1)}</span>
+        <span class="w-14 shrink-0 text-right text-[13px] font-semibold tabular-nums sm:w-20">{formatBytes(v.totalSize, 1)}</span>
       </div>
     {/each}
   </div>
 
   {#if selected.size}
-    <div class="sticky bottom-4 z-10 mt-4 flex items-center gap-3 rounded-2xl border border-line bg-elevated p-3 pl-5 shadow-card">
+    <div class="sticky bottom-4 z-10 mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-elevated p-3 pl-5 shadow-card">
       <HardDrive class="size-4 text-accent" />
       <p class="flex-1 text-sm"><span class="font-semibold">{selected.size} video</span> dipilih · {formatBytes(selectedSize, 1)}</p>
       <button class="btn-ghost h-9" onclick={() => (selected = new Set())}>Batal</button>
