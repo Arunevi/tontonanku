@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- yt-dlp (dari pustaka youtubedl-android) dibaca lewat getIdentifier; jangan dibuang saat rilis. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/ytdlp" />

@@ -159,6 +159,100 @@ pub mod android {
         dirs().map(|d| d.tools.join("ttk-ready").is_file()).unwrap_or(false)
     }
 
+    /// Membuka arsip Python dan ffmpeg dari APK ke folder alat (sekali per versi APK),
+    /// lalu menulis penanda `ttk-ready`. Dijalankan di latar saat aplikasi dimulai.
+    ///
+    /// Dulu memakai `YoutubeDL.init()` dari pustaka youtubedl-android, tetapi di HP
+    /// sungguhan itu gagal (ExceptionInInitializerError saat kelas pustaka dimuat).
+    /// Kode Rust ini tidak bergantung pada kelas Java pustaka itu.
+    pub fn prepare() {
+        let Some(d) = dirs() else { return };
+        let _ = std::fs::create_dir_all(&d.tools);
+        let ready = d.tools.join("ttk-ready");
+        let error = d.tools.join("ttk-error");
+        let app_stamp = std::env::var("TONTONANKU_APP_STAMP").unwrap_or_default();
+        let size = |name: &str| std::fs::metadata(d.native.join(name)).map(|m| m.len()).unwrap_or(0);
+        let stamp = format!("{app_stamp}|{}|{}", size("libpython.zip.so"), size("libffmpeg.zip.so"));
+        let pkg = d.tools.join("packages");
+        if std::fs::read_to_string(&ready).ok().as_deref() == Some(stamp.as_str())
+            && pkg.join("python").join("usr").is_dir()
+            && d.tools.join("yt-dlp").join("yt-dlp").is_file()
+        {
+            return;
+        }
+        let _ = std::fs::remove_file(&ready);
+        let result = (|| -> Result<(), String> {
+            for (zip, dir) in [("libpython.zip.so", "python"), ("libffmpeg.zip.so", "ffmpeg")] {
+                let target = pkg.join(dir);
+                let _ = std::fs::remove_dir_all(&target);
+                std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+                unzip(&d.native.join(zip), &target).map_err(|e| format!("{zip}: {e}"))?;
+            }
+            // yt-dlp disalin MainActivity dari sumber daya APK; tunggu sampai selesai.
+            let marker = d.tools.join("ttk-ytdlp");
+            for _ in 0..240 {
+                if std::fs::read_to_string(&marker).ok().as_deref() == Some(app_stamp.as_str()) {
+                    return Ok(());
+                }
+                if error.is_file() {
+                    return Err(std::fs::read_to_string(&error).unwrap_or_default());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err("yt-dlp belum tersalin dari APK".into())
+        })();
+        match result {
+            Ok(()) => {
+                let _ = std::fs::write(&ready, &stamp);
+                let _ = std::fs::remove_file(&error);
+            }
+            Err(e) => {
+                log::warn!("alat pengunduh gagal disiapkan: {e}");
+                let _ = std::fs::write(&error, e);
+            }
+        }
+    }
+
+    /// Membuka arsip zip ke `target`, termasuk symlink (arsip Python memakainya untuk pustaka).
+    pub fn unzip(src: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Read;
+        let other = |e: zip::result::ZipError| std::io::Error::other(e.to_string());
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(src)?).map_err(other)?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(other)?;
+            // Nama yang keluar dari folder tujuan (zip slip) dilewati.
+            let Some(rel) = entry.enclosed_name() else { continue };
+            let dest = target.join(rel);
+            let mode = entry.unix_mode().unwrap_or(0);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&dest)?;
+            } else if mode & 0o170000 == 0o120000 {
+                let mut link = String::new();
+                entry.read_to_string(&mut link)?;
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let _ = std::fs::remove_file(&dest);
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(link.trim_end_matches('\0'), &dest)?;
+                #[cfg(not(unix))]
+                let _ = link;
+            } else {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out = std::fs::File::create(&dest)?;
+                std::io::copy(&mut entry, &mut out)?;
+                #[cfg(unix)]
+                if mode & 0o777 != 0 {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode & 0o777));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Pesan bila penyiapan alat gagal.
     pub fn error() -> Option<String> {
         let d = dirs()?;
@@ -497,6 +591,30 @@ mod tests {
         let (u, _) = source(Tool::YtDlp, "macos", "x86_64").unwrap();
         assert!(u.ends_with("/yt-dlp_macos"));
         assert!(source(Tool::YtDlp, "android", "aarch64").is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unzips_with_symlinks() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ttk-unzip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("lib.zip.so");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zp).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        w.add_directory("usr/lib/", opts).unwrap();
+        w.start_file("usr/lib/libpython3.11.so.1.0", opts.unix_permissions(0o644)).unwrap();
+        w.write_all(b"elf").unwrap();
+        w.add_symlink("usr/lib/libpython3.so", "libpython3.11.so.1.0", opts).unwrap();
+        w.start_file("../luar", opts).unwrap();
+        w.write_all(b"x").unwrap();
+        w.finish().unwrap();
+        let out = dir.join("out");
+        android::unzip(&zp, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("usr/lib/libpython3.so")).unwrap(), b"elf");
+        assert!(std::fs::symlink_metadata(out.join("usr/lib/libpython3.so")).unwrap().file_type().is_symlink());
+        assert!(!dir.join("luar").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
