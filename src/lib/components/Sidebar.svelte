@@ -30,20 +30,6 @@
     { route: "storage", label: "Penyimpanan", icon: HardDrive },
   ];
 
-  function go(route: Route) {
-    store.leaveWatch();
-    if (route === "gallery") {
-      store.filter = { ...store.filter, favoritesOnly: false, collectionId: null };
-    }
-    store.route = route;
-  }
-
-  function showFavorites() {
-    store.leaveWatch();
-    store.filter = { ...store.filter, favoritesOnly: true, collectionId: null };
-    store.route = "gallery";
-  }
-
   // Koleksi bertingkat: induk bisa dibuka/ditutup; pilihan disimpan antar sesi.
   let expanded = $state<Set<number>>(new Set(JSON.parse(localStorage.getItem("ttk.expanded") ?? "[]") as number[]));
 
@@ -84,15 +70,9 @@
   const favActive = $derived(store.route === "gallery" && store.filter.favoritesOnly);
 </script>
 
-<aside
-  class="flex w-60 shrink-0 flex-col border-r border-line transition-transform duration-300 ease-out-soft
-    {store.narrow
-      ? `fixed inset-y-0 left-0 z-[60] w-72 max-w-[85vw] overflow-y-auto bg-surface shadow-2xl ${store.menuOpen ? 'translate-x-0' : '-translate-x-full'}`
-      : 'relative bg-surface/60 backdrop-blur-xl'}"
-  aria-hidden={store.narrow && !store.menuOpen}
-  inert={store.narrow && !store.menuOpen}
->
-  <div data-tauri-drag-region class="{store.narrow ? 'h-4' : 'h-10'} shrink-0"></div>
+<!-- Menu kiri untuk komputer dan tablet. Di HP digantikan BottomNav dan MoreSheet. -->
+<aside class="relative flex w-60 shrink-0 flex-col border-r border-line bg-surface/60 backdrop-blur-xl">
+  <div data-tauri-drag-region class="h-10 shrink-0"></div>
   <div class="flex items-center gap-3 px-6 pb-6" data-tauri-drag-region>
     <img src="/logo.svg" alt="" class="size-9 rounded-xl shadow-[0_8px_24px_-8px_var(--accent)]" />
     <div class="leading-tight">
@@ -107,11 +87,11 @@
       <button
         class="group relative flex h-10 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
           {active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
-        onclick={() => go(item.route)}
+        onclick={() => store.go(item.route)}
         oncontextmenu={item.route === "collections"
           ? (e) =>
               store.openContextMenu(e, [
-                { label: "Buka Koleksi", icon: Clapperboard, action: () => go("collections") },
+                { label: "Buka Koleksi", icon: Clapperboard, action: () => store.go("collections") },
                 ...collectionAreaMenu(),
               ])
           : undefined}
@@ -135,7 +115,7 @@
         <button
           class="flex h-10 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-all duration-200
             {favActive ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}"
-          onclick={showFavorites}
+          onclick={() => store.showFavorites()}
         >
           <Heart class="size-[18px]" strokeWidth={2} />
           Favorit
@@ -199,7 +179,7 @@
         </span>
       </button>
     {/if}
-    {#if store.player?.mode === "dock" && !store.narrow}
+    {#if store.player?.mode === "dock"}
       <!-- Tempat pemutar yang disimpan di menu (pemutarnya sendiri diposisikan di atas ruang ini). -->
       <div
         id="player-dock"
@@ -220,7 +200,7 @@
       <button
         class="grid h-10 place-items-center rounded-xl border transition-colors
           {store.route === 'settings' ? 'border-accent/40 bg-accent-soft text-accent' : 'border-line text-muted hover:text-fg'}"
-        onclick={() => go("settings")}
+        onclick={() => store.go("settings")}
         aria-label="Pengaturan"
         title="Pengaturan"
       >

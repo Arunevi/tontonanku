@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { ArrowDownWideNarrow, CheckCheck, ChevronLeft, ChevronRight, Download, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Send, SquareCheckBig, Tv, X } from "@lucide/svelte";
-  import { descendantIds, pathOf } from "../collections";
+  import { ArrowDownWideNarrow, CheckCheck, Clapperboard, ChevronLeft, ChevronRight, Download, EllipsisVertical, FolderPlus, Heart, FileInput, ListVideo, Play, Search, Send, SquareCheckBig, Tv, X } from "@lucide/svelte";
+  import { childrenOf, descendantIds, pathOf } from "../collections";
   import { api, isAndroid } from "../api";
   import { formatDuration } from "../format";
   import { store } from "../store.svelte";
-  import type { SortBy, Video } from "../types";
+  import type { Collection, SortBy, Video } from "../types";
   import { fade, fly } from "svelte/transition";
   import { onDrop } from "../drag.svelte";
+  import { collectionMenu } from "../menus";
   import VideoCard from "../components/VideoCard.svelte";
 
   let videos = $state<Video[]>([]);
@@ -92,6 +93,8 @@
 
   const collection = $derived(store.collections.find((c) => c.id === store.filter.collectionId) ?? null);
   const crumbs = $derived(collection ? pathOf(store.collections, collection.id) : []);
+  /** Di HP tidak ada pohon koleksi di menu kiri: subkoleksi dibuka dari baris di halaman ini. */
+  const subs = $derived(store.narrow && collection ? childrenOf(store.collections, collection.id) : []);
   const subCount = $derived(collection ? descendantIds(store.collections, collection.id).size - 1 : 0);
 
   const isDefaultView = $derived(
@@ -167,6 +170,17 @@
 
 <svelte:window {onkeydown} />
 
+{#snippet collectionMore(c: Collection)}
+  <button
+    class="btn-soft size-11 px-0 backdrop-blur"
+    onclick={(e) => store.openMenuAt(e.currentTarget, `collection:${c.id}`, collectionMenu(c))}
+    aria-label="Menu koleksi {c.name}"
+    aria-haspopup="menu"
+  >
+    <EllipsisVertical class="size-5" />
+  </button>
+{/snippet}
+
 {#if hero}
   {const hv = $derived(hero.video)}
   {const resume = $derived(hero.kind === "resume")}
@@ -204,7 +218,7 @@
         <h1 class="mt-3 font-display text-4xl font-bold leading-tight tracking-tight text-fg">{collection.name}</h1>
         <p class="mt-2 text-sm text-muted">
           {videos.length} video · {formatDuration(totalDuration)} total tontonan{subCount
-            ? ` · termasuk ${subCount} subkoleksi (buka lewat menu kiri)`
+            ? ` · termasuk ${subCount} subkoleksi${store.narrow ? "" : " (buka lewat menu kiri)"}`
             : ""}
         </p>
         {#key hv.id}
@@ -239,12 +253,16 @@
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.play(videos[0], videos)}>
             <ListVideo class="size-4" /> Putar semua
           </button>
+          {#if store.narrow}
+            {@render collectionMore(collection)}
+          {:else}
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => collection && (store.collectionDialog = { kind: "create", parentId: collection.id })} title="Buat koleksi di dalam {collection.name}">
             <FolderPlus class="size-4" /> Subkoleksi
           </button>
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={shareCollection} title="Kirim seluruh koleksi ke perangkat lain di jaringan yang sama">
             <Send class="size-4" /> Kirim koleksi
           </button>
+          {/if}
         {:else}
           <button class="btn-soft h-11 px-5 backdrop-blur" onclick={() => store.toggleFavorite(hv)}>
             <Heart class="size-4 {hv.favorite ? 'fill-current text-accent' : ''}" />
@@ -298,19 +316,23 @@
     <h1 class="page-title">{heading}</h1>
     <p class="mt-1 text-sm text-muted">
       {videos.length} video · {formatDuration(totalDuration)} total tontonan{subCount
-        ? ` · termasuk ${subCount} subkoleksi (buka lewat menu kiri)`
+        ? ` · termasuk ${subCount} subkoleksi${store.narrow ? "" : " (buka lewat menu kiri)"}`
         : ""}
     </p>
   </div>
   {/if}
   {#if collection && !hero}
     <div class="ml-auto flex shrink-0 gap-2">
+      {#if store.narrow}
+        {@render collectionMore(collection)}
+      {:else}
       <button class="btn-soft" onclick={() => collection && (store.collectionDialog = { kind: "create", parentId: collection.id })} title="Buat koleksi di dalam {collection.name}">
         <FolderPlus class="size-4" /> Subkoleksi
       </button>
       <button class="btn-soft" onclick={shareCollection} disabled={!videos.length} title="Kirim seluruh koleksi ke perangkat lain di jaringan yang sama">
         <Send class="size-4" /> Kirim koleksi
       </button>
+      {/if}
     </div>
   {/if}
   <div class="relative ml-auto w-full md:w-80">
@@ -326,7 +348,7 @@
       <button class="icon-btn absolute right-1 top-1/2 size-8 -translate-y-1/2" onclick={() => onSearch("")} aria-label="Hapus pencarian">
         <X class="size-4" />
       </button>
-    {:else}
+    {:else if !store.narrow}
       <kbd class="absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-line px-1.5 text-[11px] text-muted">/</kbd>
     {/if}
   </div>
@@ -336,6 +358,29 @@
   </button>
   {/if}
 </header>
+
+{#if subs.length}
+  <section class="mt-6" aria-label="Subkoleksi">
+    <h2 class="text-xs font-semibold uppercase tracking-wider text-muted">Subkoleksi</h2>
+    <div class="-mx-4 mt-3 flex gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+      {#each subs as c (c.id)}
+        {const cover = $derived(api.fileSrc(c.coverPath))}
+        <button class="relative aspect-[4/3] w-36 shrink-0 overflow-hidden rounded-2xl bg-sunken text-left ring-1 ring-line" onclick={() => store.openCollection(c.id)} oncontextmenu={(e) => store.openContextMenu(e, collectionMenu(c))}>
+          {#if cover}
+            <img src={cover} alt="" class="absolute inset-0 size-full object-cover" />
+          {:else}
+            <span class="absolute inset-0 grid place-items-center bg-gradient-to-br from-accent/25 to-sunken"><Clapperboard class="size-7 text-fg/30" /></span>
+          {/if}
+          <span class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent"></span>
+          <span class="absolute inset-x-0 bottom-0 p-2.5">
+            <span class="block truncate text-[13px] font-semibold text-white">{c.name}</span>
+            <span class="block text-[11px] text-white/70">{c.videoCount} video</span>
+          </span>
+        </button>
+      {/each}
+    </div>
+  </section>
+{/if}
 
 <div class="mt-6 flex flex-wrap items-center gap-2">
   <button
