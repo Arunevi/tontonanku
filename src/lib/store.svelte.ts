@@ -104,11 +104,20 @@ export interface GalleryFilter {
   sort: SortBy;
 }
 
+/**
+ * Tampilan HP: layar sempit, atau HP yang diputar mendatar. Jendela di Mac/Windows
+ * paling kecil 960 px dan tidak bersentuh, jadi selalu memakai menu kiri.
+ */
+export const PHONE_QUERY = "(max-width: 767px), (pointer: coarse) and (max-height: 500px)";
+
 class AppStore {
   route = $state<Route>("gallery");
-  /** Layar sempit (HP): menu kiri jadi laci yang dibuka dengan tombol menu. */
-  narrow = $state(typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches);
-  menuOpen = $state(false);
+  /** Tampilan HP: navbar bawah menggantikan menu kiri. */
+  narrow = $state(typeof window !== "undefined" && window.matchMedia(PHONE_QUERY).matches);
+  /** Lembar "Lainnya" di navbar bawah (HP) terbuka. */
+  moreOpen = $state(false);
+  /** Tinggi navbar bawah beserta pemutar kecil di atasnya (HP), supaya pesan melayang tidak menutupinya. */
+  bottomHeight = $state(0);
   settings = $state<Settings | null>(null);
   downloads = $state<DownloadJob[]>([]);
   collections = $state<Collection[]>([]);
@@ -195,6 +204,9 @@ class AppStore {
   activeDownloads = $derived(
     this.downloads.filter((j) => j.status === "running" || j.status === "processing" || j.status === "queued").length,
   );
+
+  /** Jarak pesan melayang dari bawah layar di HP. Halaman tonton menutupi navbar, jadi navbar tidak dihitung. */
+  floatingBottom = $derived((this.player && this.player.mode !== "dock" ? 0 : this.bottomHeight) + 12);
 
   private toastSeq = 0;
 
@@ -698,7 +710,7 @@ class AppStore {
           {
             tone: "info",
             title: `TontonanKu ${info.latest} tersedia`,
-            message: `Versi kamu ${info.current}. Tombol Perbarui ada di bawah menu kiri.`,
+            message: `Versi kamu ${info.current}. ${this.narrow ? "Tombol Perbarui ada di menu Lainnya." : "Tombol Perbarui ada di bawah menu kiri."}`,
             action: { label: "Lihat", run: () => (this.route = "settings") },
           },
           12000,
@@ -908,6 +920,19 @@ class AppStore {
     if (this.party?.role === "member") this.endParty();
     this.player = null;
     this.libraryVersion++;
+  }
+
+  /** Pindah halaman dari menu kiri atau navbar bawah. Galeri selalu dibuka tanpa filter koleksi/Favorit. */
+  go(route: Route) {
+    this.leaveWatch();
+    if (route === "gallery") this.filter = { ...this.filter, favoritesOnly: false, collectionId: null };
+    this.route = route;
+  }
+
+  showFavorites() {
+    this.leaveWatch();
+    this.filter = { ...this.filter, favoritesOnly: true, collectionId: null };
+    this.route = "gallery";
   }
 
   openCollection(id: number | null) {

@@ -182,7 +182,7 @@
       </p>
     </div>
     <button
-      class="icon-btn size-8 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 {menuOpen ? 'opacity-100' : ''}"
+      class="icon-btn shrink-0 transition-opacity {store.narrow ? '-mr-2 size-10' : `size-8 group-hover:opacity-100 focus-visible:opacity-100 ${menuOpen ? 'opacity-100' : 'opacity-0'}`}"
       onclick={(e) => store.openMenuAt(e.currentTarget, menuKey, items())}
       aria-label="Menu lainnya"
       aria-haspopup="menu"
