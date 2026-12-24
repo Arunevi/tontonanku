@@ -1,5 +1,5 @@
 // State global aplikasi memakai rune Svelte 5.
-import { api } from "./api";
+import { api, isAndroid } from "./api";
 import { errorReport } from "./clipboard";
 import { errorTitle, toAppError } from "./format";
 import type {
@@ -19,6 +19,10 @@ import type {
   TransferProgress,
   UpdateInfo,
   UpdateProgress,
+  StorageLocation,
+  MoveProgress,
+  FoundBackup,
+  RestoreResult,
   Video,
 } from "./types";
 import { formatBytes } from "./format";
@@ -178,6 +182,15 @@ class AppStore {
   /** Tanya "tetap unduh?" setelah menambah unduhan di Wi-Fi bukan pilihan. */
   wifiPrompt = $state<{ ids: string[]; ssid: string | null } | null>(null);
 
+  /** Folder video dan apakah isinya selamat saat aplikasi dicopot. */
+  storage = $state<StorageLocation | null>(null);
+  storageMove = $state<MoveProgress | null>(null);
+  storageBusy = $state(false);
+  /** Dialog "Simpan video di folder HP" (Android). */
+  storageDialog = $state(false);
+  /** Cadangan dari pemasangan sebelumnya, menunggu jawaban pengguna. */
+  foundBackup = $state<FoundBackup | null>(null);
+
   activeDownloads = $derived(
     this.downloads.filter((j) => j.status === "running" || j.status === "processing" || j.status === "queued").length,
   );
@@ -266,6 +279,81 @@ class AppStore {
     });
     await api.onSubscriptionsChanged(() => this.refreshSubscriptionBadge());
     this.refreshSubscriptionBadge();
+    await this.initStorage();
+  }
+
+  // ---------- Penyimpanan aman dan cadangan ----------
+
+  private async initStorage() {
+    await api.onStorageMove((p) => {
+      this.storageMove = p.done ? null : p;
+      if (p.done && p.count > p.failed) this.toast({ tone: "success", title: `${p.count - p.failed} video dipindah ke folder Movies` });
+      if (p.done && p.failed) this.toast({ tone: "error", title: `${p.failed} video belum bisa dipindah`, message: "Periksa ruang penyimpanan HP. Akan dicoba lagi saat aplikasi dibuka." }, 10000);
+    });
+    // Posisi tonton terakhir ikut tersimpan saat aplikasi ditinggalkan.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") api.backupNow().catch(() => {});
+    });
+    try {
+      this.storage = await api.useSafeStorage(false);
+      await this.syncDownloadDir();
+    } catch (e) {
+      this.storage = await api.storageLocation().catch(() => null);
+      this.error(e, "Folder video belum bisa dipindah");
+    }
+    if (this.storage && !this.storage.safe && localStorage.getItem("ttk.storageAsked") !== "1") this.storageDialog = true;
+    await this.checkFoundBackup();
+  }
+
+  private async syncDownloadDir() {
+    if (this.settings && this.storage && this.settings.downloadDir !== this.storage.dir) this.settings = await api.getSettings();
+  }
+
+  async checkFoundBackup() {
+    this.foundBackup = await api.backupFound().catch(() => null);
+  }
+
+  /** Minta izin lalu pindahkan video ke Movies/TontonanKu. */
+  async makeStorageSafe() {
+    this.storageBusy = true;
+    try {
+      this.storage = await api.useSafeStorage(true);
+      await this.syncDownloadDir();
+      if (this.storage.safe) {
+        this.storageDialog = false;
+        this.toast({ tone: "success", title: "Video kini aman dari copot pasang", message: this.storage.dir });
+        await this.checkFoundBackup();
+      } else {
+        this.toast({ tone: "info", title: "Izin belum diberikan", message: "Nyalakan izin akses semua berkas untuk TontonanKu, lalu kembali ke sini." }, 8000);
+      }
+    } catch (e) {
+      this.error(e, "Folder video belum bisa dipindah");
+    } finally {
+      this.storageBusy = false;
+      this.storageMove = null;
+    }
+  }
+
+  postponeStorage() {
+    this.storageDialog = false;
+    localStorage.setItem("ttk.storageAsked", "1");
+  }
+
+  /** Pesan setelah pemulihan, termasuk tawaran mengunduh lagi video yang berkasnya tidak ada. */
+  async afterRestore(r: RestoreResult) {
+    this.settings = await api.getSettings();
+    this.applyTheme();
+    this.bumpLibrary();
+    this.refreshSubscriptionBadge();
+    this.toast(
+      {
+        tone: "success",
+        title: `${r.videos} video dan ${r.collections} koleksi dipulihkan`,
+        message: r.missing ? `${r.missing} video lain tidak ada di perangkat ini. Favorit dan koleksinya kembali begitu videonya ada lagi.` : undefined,
+        action: r.missing ? { label: "Lihat", run: () => (this.route = "settings") } : undefined,
+      },
+      r.missing ? 12000 : 5000,
+    );
   }
 
   async refreshSubscriptionBadge() {
@@ -592,6 +680,13 @@ class AppStore {
     this.updateProgress = null;
     try {
       await api.installAppUpdate();
+      if (isAndroid) {
+        // Pemasang Android terbuka; pengguna bisa saja membatalkannya di sana.
+        this.updateInstalling = false;
+        this.updateProgress = null;
+        this.toast({ tone: "info", title: "Tekan Update di jendela Android", message: "Setelah selesai, buka lagi TontonanKu." }, 10000);
+        return;
+      }
       this.updateProgress = { downloaded: 0, total: null, stage: "Memasang dan membuka ulang aplikasi…" };
     } catch (e) {
       this.updateError = toAppError(e).message;

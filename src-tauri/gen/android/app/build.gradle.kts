@@ -35,8 +35,9 @@ android {
             create("release") {
                 storeFile = file(releaseKeystore)
                 storePassword = System.getenv("TONTONANKU_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("TONTONANKU_KEY_ALIAS")
-                keyPassword = System.getenv("TONTONANKU_KEY_PASSWORD")
+                // Kunci dari scripts/kunci-android.sh: alias tetap, kata sandi kunci = kata sandi berkas.
+                keyAlias = System.getenv("TONTONANKU_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "tontonanku"
+                keyPassword = System.getenv("TONTONANKU_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: storePassword
             }
         }
     }

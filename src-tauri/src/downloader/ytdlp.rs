@@ -108,6 +108,10 @@ pub fn command(app: &tauri::AppHandle) -> Result<tauri_plugin_shell::process::Co
 fn common_args() -> Vec<String> {
     let mut args = vec!["--no-colors".to_string(), "--no-warnings".to_string()];
     args.extend(crate::tools::ytdlp_tool_args());
+    if cfg!(target_os = "android") {
+        // Penyimpanan bersama Android menolak nama berkas yang memuat : ? " * | < >.
+        args.push("--windows-filenames".into());
+    }
     args
 }
 
@@ -422,6 +426,24 @@ pub fn parse_done(line: &str) -> Option<PathBuf> {
     line.trim().strip_prefix(DONE_TAG).map(PathBuf::from)
 }
 
+/// Tanda yt-dlp sudah ketinggalan dari perubahan YouTube (atau situs lain), sehingga
+/// memperbaruinya kemungkinan besar menyelesaikan masalah.
+pub fn looks_outdated(log: &str) -> bool {
+    let l = log.to_lowercase();
+    [
+        "http error 403",
+        "sign in to confirm",
+        "nsig extraction failed",
+        "signature extraction failed",
+        "challenge solving failed",
+        "unable to extract",
+        "only images are available",
+        "please report this issue on",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
 /// Mengubah stderr yt-dlp menjadi error yang bisa dimengerti pengguna.
 pub fn classify_error(stderr: &[String]) -> AppError {
     let all = stderr.join("\n");
@@ -440,6 +462,8 @@ pub fn classify_error(stderr: &[String]) -> AppError {
         Some("YouTube membatasi permintaan (HTTP 429, terlalu banyak unduhan). Tunggu beberapa menit, kurangi unduhan paralel di Pengaturan, lalu coba lagi.")
     } else if lower.contains("sign in to confirm") {
         Some("YouTube meminta verifikasi. Coba lagi nanti atau perbarui yt-dlp di Pengaturan.")
+    } else if lower.contains("http error 403") {
+        Some("Situs menolak unduhan ini (HTTP 403). yt-dlp sudah dicoba diperbarui otomatis. Coba lagi beberapa menit lagi atau lewat jaringan lain.")
     } else if lower.contains("getaddrinfo")
         || lower.contains("failed to resolve")
         || lower.contains("unable to download webpage")
@@ -685,6 +709,15 @@ mod tests {
         assert_eq!(e.playlist_title.as_deref(), Some("Daftar Putar"));
         assert!(parse_entry("TTKENTRY\tabc\tJ\tYoutube\tNA").is_some());
         assert!(parse_entry("TTKENTRY\tNA\tx\ty\tz").is_none());
+    }
+
+    #[test]
+    fn detects_outdated_ytdlp() {
+        assert!(looks_outdated("ERROR: unable to download video data: HTTP Error 403: Forbidden"));
+        assert!(!looks_outdated("ERROR: [youtube] abc: Private video"));
+        assert!(!looks_outdated("ERROR: unable to download video data: HTTP Error 429: Too Many Requests"));
+        let e = classify_error(&["ERROR: unable to download video data: HTTP Error 403: Forbidden".into()]);
+        assert!(e.to_string().contains("403"));
     }
 
     #[test]

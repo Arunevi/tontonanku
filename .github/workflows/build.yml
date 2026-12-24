@@ -135,9 +135,22 @@ jobs:
       - name: Pasang dependensi
         run: npm ci
 
-      # Kunci tanda tangan rilis dari GitHub Secrets (bila sudah diisi). Tanpa kunci ini,
-      # APK ditandatangani kunci debug: bisa dipasang untuk dicoba, tapi versi berikutnya
-      # perlu copot pasang dulu karena kuncinya berbeda di tiap build.
+      # yt-dlp bawaan pustaka youtubedl-android sudah sangat lama (YouTube menolaknya dengan
+      # HTTP 403). Versi stabil terbaru menggantikannya: berkas di res/raw aplikasi menang
+      # atas berkas bernama sama dari pustaka. Di HP, yt-dlp juga memperbarui dirinya sendiri.
+      - name: Ambil yt-dlp terbaru
+        run: |
+          BASE=https://github.com/yt-dlp/yt-dlp/releases/latest/download
+          mkdir -p "$RUNNER_TEMP/ytdlp" && cd "$RUNNER_TEMP/ytdlp"
+          curl -fsSL --retry 5 --retry-all-errors -O "$BASE/yt-dlp" -O "$BASE/SHA2-256SUMS"
+          grep -E ' yt-dlp$' SHA2-256SUMS | sha256sum -c -
+          echo "Versi yt-dlp: $(python3 yt-dlp --version)"
+          cp yt-dlp "$GITHUB_WORKSPACE/src-tauri/gen/android/app/src/main/res/raw/ytdlp"
+
+      # Kunci tanda tangan rilis dari GitHub Secrets (dibuat sekali dengan
+      # scripts/kunci-android.sh). Tanpa kunci ini, APK ditandatangani kunci debug: bisa
+      # dipasang untuk dicoba, tapi versi berikutnya perlu copot pasang dulu karena
+      # kuncinya berbeda di tiap build.
       - name: Siapkan kunci tanda tangan
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -147,7 +160,7 @@ jobs:
             echo "TONTONANKU_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "Memakai kunci rilis dari GitHub Secrets."
           else
-            echo "Belum ada kunci rilis; APK ditandatangani kunci debug."
+            echo "::warning::Belum ada kunci rilis (scripts/kunci-android.sh). APK ditandatangani kunci debug dan tidak bisa dipasang di atas versi lain."
           fi
 
       - name: Build APK
@@ -176,6 +189,15 @@ jobs:
           done
           AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
           "$AAPT2" dump resources "$APK" | grep -q 'raw/ytdlp' || { echo "::error::yt-dlp (raw/ytdlp) tidak ada di APK"; exit 1; }
+          # Yang masuk APK harus yt-dlp terbaru yang baru diambil, bukan bawaan pustaka.
+          python3 - "$APK" "$RUNNER_TEMP/ytdlp/yt-dlp" <<'PY'
+          import sys, zipfile
+          want = open(sys.argv[2], "rb").read()
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              ok = any(i.file_size == len(want) and z.read(i) == want for i in z.infolist())
+          sys.exit(0 if ok else "::error::yt-dlp di APK bukan versi yang baru diambil")
+          PY
+          "$(dirname "$AAPT2")/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest'
           "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'extractNativeLibs|minSdkVersion|targetSdkVersion|versionName|uses-permission' -A1 | grep -E 'extractNativeLibs|SdkVersion|versionName|name=' || true
 
       - name: Unggah hasil build

@@ -127,6 +127,14 @@ CREATE TABLE IF NOT EXISTS subscription_items (
     first_seen_at    INTEGER NOT NULL,
     PRIMARY KEY (subscription_id, video_id)
 );
+"#, r#"
+-- Video di cadangan yang berkasnya belum ada di perangkat ini. Favorit, posisi tonton,
+-- dan koleksinya dipasang begitu videonya diunduh atau diterima lagi.
+CREATE TABLE IF NOT EXISTS pending_restore (
+    video_id     TEXT PRIMARY KEY,
+    data         TEXT NOT NULL,
+    collections  TEXT NOT NULL DEFAULT '[]'
+);
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,7 +344,7 @@ impl Db {
         Ok(Db { conn: Mutex::new(conn) })
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
         let conn = self
             .conn
             .lock()
@@ -435,6 +443,7 @@ impl Db {
             for f in &v.files {
                 insert_file(c, &v.id, f)?;
             }
+            crate::backup::apply_pending(c, &v.id)?;
             Ok(())
         })
     }

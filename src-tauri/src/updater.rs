@@ -76,6 +76,7 @@ pub fn pick_asset<'a>(names: &[&'a str], os: &str, arch: &str) -> Option<&'a str
     })
 }
 
+#[cfg(not(target_os = "android"))]
 use crate::net::curl;
 
 /// Android tidak punya `curl`; Python dari APK (yang dipakai yt-dlp) membaca API GitHub.
@@ -162,8 +163,6 @@ fn info_from(app: &AppHandle, release: &serde_json::Value) -> (UpdateInfo, Optio
     let download_url = asset
         .and_then(|a| a["browser_download_url"].as_str())
         .filter(|u| u.starts_with(&format!("https://github.com/{REPO}/releases/download/")))
-        // Android: APK baru dipasang lewat halaman rilis (pemasang paket bawaan Android).
-        .filter(|_| !cfg!(target_os = "android"))
         .map(String::from);
     let available = latest.as_deref().map(|l| is_newer(l, &current)).unwrap_or(false);
     (
@@ -189,18 +188,73 @@ pub async fn check(app: &AppHandle) -> AppResult<UpdateInfo> {
     Ok(info_from(app, &release).0)
 }
 
+/// Sidik jari SHA-256 berkas rilis, bila GitHub memberikannya.
+fn asset_sha256(release: &serde_json::Value, name: &str) -> Option<String> {
+    release["assets"]
+        .as_array()?
+        .iter()
+        .find(|a| a["name"].as_str() == Some(name))?["digest"]
+        .as_str()?
+        .strip_prefix("sha256:")
+        .map(str::to_ascii_lowercase)
+}
+
+/// Program yang mengunduh `url` ke `dest`: `curl` di komputer, Python dari APK di Android.
+fn downloader(url: &str, dest: &Path) -> AppResult<std::process::Command> {
+    #[cfg(target_os = "android")]
+    {
+        const SCRIPT: &str = r#"
+import shutil, sys, urllib.request
+req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "TontonanKu-updater"})
+for attempt in range(3):
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(sys.argv[2], "wb") as f:
+            shutil.copyfileobj(r, f, 262144)
+        sys.exit(0)
+    except OSError as e:
+        sys.stderr.write(str(e) + "\n")
+sys.exit(1)
+"#;
+        use crate::tools::android;
+        let python = android::python()
+            .filter(|_| android::ready())
+            .ok_or_else(|| AppError::Other("Alat pengunduh masih disiapkan. Coba lagi sebentar lagi.".into()))?;
+        let mut cmd = std::process::Command::new(python);
+        cmd.envs(android::env()).args(["-c", SCRIPT, url]).arg(dest);
+        Ok(cmd)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut cmd = curl();
+        cmd.args(["-fsSL", "--retry", "3", "-H", "User-Agent: TontonanKu-updater", "-o"]).arg(dest).arg(url);
+        Ok(cmd)
+    }
+}
+
+fn sha256(path: &Path) -> AppResult<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn emit(app: &AppHandle, downloaded: u64, total: Option<u64>, stage: &str) {
     let _ = app.emit(EVENT_PROGRESS, Progress { downloaded, total, stage: stage.into() });
 }
 
 /// Mengunduh berkas rilis sambil melaporkan kemajuan.
 async fn download(app: &AppHandle, url: &str, dest: &Path, total: Option<u64>) -> AppResult<()> {
-    let mut child = curl()
-        .args(["-fsSL", "--retry", "3", "-H", "User-Agent: TontonanKu-updater", "-o"])
-        .arg(dest)
-        .arg(url)
+    let mut child = downloader(url, dest)?
         .spawn()
-        .map_err(|e| AppError::Other(format!("Tidak bisa menjalankan curl: {e}")))?;
+        .map_err(|e| AppError::Other(format!("Unduhan pembaruan tidak bisa dimulai: {e}")))?;
     loop {
         if let Some(status) = child.try_wait()? {
             if !status.success() {
@@ -297,6 +351,22 @@ fn install_windows(app: &AppHandle, exe: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// Menyerahkan APK ke pemasang bawaan Android; pengguna menekan "Update" di sana.
+#[cfg(target_os = "android")]
+async fn install_android(app: &AppHandle, apk: &Path) -> AppResult<()> {
+    match crate::android::install_apk(app, apk).await?.as_str() {
+        "started" => Ok(()),
+        "signature" => Err(AppError::Other(
+            "Versi baru ini memakai kunci tanda tangan yang berbeda, jadi Android tidak bisa memasangnya di atas versi sekarang. \
+             Pastikan video tersimpan di folder Movies (Pengaturan → Penyimpanan aman), copot aplikasi, lalu pasang APK baru dari halaman rilis."
+                .into(),
+        )),
+        _ => Err(AppError::Other(
+            "Izinkan TontonanKu memasang aplikasi (\"Izinkan dari sumber ini\"), lalu tekan Perbarui lagi. Unduhannya tidak diulang.".into(),
+        )),
+    }
+}
+
 #[allow(dead_code)]
 fn quit_soon(app: &AppHandle) {
     let app = app.clone();
@@ -321,15 +391,29 @@ pub async fn install(app: &AppHandle) -> AppResult<()> {
         ));
     };
     let work = app.path().app_cache_dir()?.join(format!("update-{}", info.latest.clone().unwrap_or_default()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work)?;
     let dest = work.join(&name);
-    download(app, &url, &dest, info.asset_size).await?;
+    let digest = asset_sha256(&release, &name);
+    // Android bisa menutup aplikasi saat izin memasang baru diberikan, jadi berkas yang
+    // sudah terunduh utuh dipakai lagi tanpa mengunduh ulang.
+    let cached = cfg!(target_os = "android") && digest.is_some() && dest.is_file() && sha256(&dest).ok() == digest;
+    if !cached {
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work)?;
+        download(app, &url, &dest, info.asset_size).await?;
+        if let Some(want) = &digest {
+            if &sha256(&dest)? != want {
+                let _ = std::fs::remove_file(&dest);
+                return Err(AppError::Other("Berkas pembaruan rusak saat diunduh. Coba lagi.".into()));
+            }
+        }
+    }
 
     #[cfg(target_os = "macos")]
     return install_macos(app, &dest, &work);
     #[cfg(windows)]
     return install_windows(app, &dest);
+    #[cfg(target_os = "android")]
+    return install_android(app, &dest).await;
     #[allow(unreachable_code)]
     {
         let _ = dest;
@@ -368,6 +452,17 @@ mod tests {
         assert!(!is_newer("0.1.2", "0.1.2"));
         assert!(!is_newer("0.1.1", "0.1.2"));
         assert!(is_newer("0.1.10", "0.1.9"));
+    }
+
+    #[test]
+    fn verifies_downloads() {
+        let r = serde_json::json!({ "assets": [{ "name": "a.apk", "digest": "sha256:BA7816BF" }, { "name": "b.apk" }] });
+        assert_eq!(asset_sha256(&r, "a.apk").as_deref(), Some("ba7816bf"));
+        assert_eq!(asset_sha256(&r, "b.apk"), None);
+        let f = std::env::temp_dir().join(format!("ttk-sha-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&f, b"abc").unwrap();
+        assert_eq!(sha256(&f).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]

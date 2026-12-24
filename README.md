@@ -28,6 +28,9 @@ Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-
 - **Slideshow sorotan** di atas Galeri, Favorit dan koleksi: video yang sedang ditonton, terbaru dan baru ditonton bergantian seperti Netflix.
 - **Drag**: seret video untuk mengatur urutan (pilihan urutan "Urutan saya"), atau seret ke koleksi di menu kiri untuk memasukkannya.
 - **Pembaruan aplikasi**: cek rilis terbaru di GitHub Releases setiap aplikasi dibuka, lalu perbarui dari tombol di bawah menu kiri atau dari Pengaturan. Versi aplikasi tertulis di paling bawah menu.
+- **yt-dlp selalu baru**: diperiksa sekali sehari. Bila YouTube menolak unduhan (HTTP 403), yt-dlp diperbarui ke versi harian dan unduhannya diulang otomatis.
+- **Cadangkan dan pulihkan**: koleksi, favorit, posisi tonton, dan langganan dicadangkan otomatis ke folder video (`.tontonanku/cadangan.json`). Setelah pasang ulang, pustaka lama langsung ditawarkan untuk dipulihkan. Bisa juga disimpan ke berkas sendiri dari Pengaturan → Cadangan untuk pindah perangkat.
+- **Android: video aman dari copot pasang**: dengan izin akses berkas, video disimpan di `Movies/TontonanKu`, bukan di folder aplikasi yang ikut terhapus. Pembaruan APK diunduh dan dipasang dari dalam aplikasi.
 - **Koleksi & favorit**: playlist buatan sendiri yang bisa bertingkat (mis. Musik → nama band → album). Membuka koleksi induk menampilkan semua video di dalamnya termasuk subkoleksi; subkoleksi dibuka lewat pohon koleksi di menu kiri. Tombol hati di setiap video.
 - **Pengaturan**: folder penyimpanan, kualitas default, jumlah unduhan paralel (1–6), tombol perbarui yt-dlp, mode gelap/terang.
 - **Offline**: font, ikon, thumbnail, dan subtitle semuanya lokal. Satu-satunya akses internet adalah proses yt-dlp saat mengunduh.

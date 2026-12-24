@@ -8,11 +8,12 @@
 //! saat pertama dibuka lalu memberi tahu lokasinya lewat variabel lingkungan.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::{AppError, AppResult};
 use crate::net;
@@ -181,6 +182,14 @@ pub mod android {
             return;
         }
         let _ = std::fs::remove_file(&ready);
+        // APK baru membawa yt-dlp sendiri: yang diunduh dulu dibuang bila lebih lama.
+        let tidy = || {
+            let bundled = ytdlp_file_version(&d.tools.join("yt-dlp").join("yt-dlp"));
+            let active = d.tools.join("yt-dlp").join(active_ytdlp(&d.tools.join("yt-dlp")));
+            if bundled.is_some() && ytdlp_file_version(&active) <= bundled {
+                let _ = std::fs::remove_file(d.tools.join("yt-dlp").join(CURRENT));
+            }
+        };
         let result = (|| -> Result<(), String> {
             for (zip, dir) in [("libpython.zip.so", "python"), ("libffmpeg.zip.so", "ffmpeg")] {
                 let target = pkg.join(dir);
@@ -192,6 +201,7 @@ pub mod android {
             let marker = d.tools.join("ttk-ytdlp");
             for _ in 0..240 {
                 if std::fs::read_to_string(&marker).ok().as_deref() == Some(app_stamp.as_str()) {
+                    tidy();
                     return Ok(());
                 }
                 if error.is_file() {
@@ -253,6 +263,115 @@ pub mod android {
         Ok(())
     }
 
+    /// Berkas penunjuk yt-dlp yang sedang dipakai (hasil pembaruan di HP).
+    const CURRENT: &str = "current";
+
+    /// Nama berkas yt-dlp yang dipakai: hasil pembaruan bila ada, kalau tidak bawaan APK.
+    ///
+    /// Tiap versi disimpan dengan nama sendiri (bukan menimpa yang lama), karena Python
+    /// membaca arsip yt-dlp sedikit demi sedikit selama unduhan berjalan.
+    pub fn active_ytdlp(dir: &std::path::Path) -> String {
+        std::fs::read_to_string(dir.join(CURRENT))
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| n.starts_with("yt-dlp-") && !n.contains('/') && dir.join(n).is_file())
+            .unwrap_or_else(|| "yt-dlp".into())
+    }
+
+    /// Versi yt-dlp di dalam arsip (`yt_dlp/version.py`), mis. `[2026, 12, 12]`.
+    pub fn ytdlp_file_version(file: &std::path::Path) -> Option<Vec<u64>> {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(file).ok()?).ok()?;
+        let mut text = String::new();
+        zip.by_name("yt_dlp/version.py").ok()?.read_to_string(&mut text).ok()?;
+        let line = text.lines().find(|l| l.starts_with("__version__"))?;
+        let v = line.split(['\'', '"']).nth(1)?;
+        Some(super::version_parts(v))
+    }
+
+    /// Mengunduh yt-dlp dari rilis resmi, memeriksa SHA-256-nya, mencobanya, lalu
+    /// memakainya. `None` berarti yang dipakai sudah yang terbaru.
+    pub fn update_ytdlp(repo: &str) -> Result<Option<String>, String> {
+        let d = dirs().ok_or("Alat pengunduh belum siap.")?;
+        let python = python().filter(|_| ready()).ok_or("Alat pengunduh masih disiapkan.")?;
+        update_ytdlp_in(&d.tools.join("yt-dlp"), &python, env(), &format!("https://github.com/{repo}/releases/latest/download/"))
+    }
+
+    pub fn update_ytdlp_in(
+        dir: &std::path::Path,
+        python: &std::path::Path,
+        env: Vec<(String, String)>,
+        base: &str,
+    ) -> Result<Option<String>, String> {
+        const SCRIPT: &str = r#"
+import hashlib, sys, urllib.request
+base, current, dest = sys.argv[1:4]
+def get(name):
+    req = urllib.request.Request(base + name, headers={"User-Agent": "TontonanKu-updater"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read()
+try:
+    sums = get("SHA2-256SUMS").decode()
+    want = next((l.split()[0] for l in sums.splitlines() if l.split()[1:] == ["yt-dlp"]), None)
+    if not want:
+        sys.exit("checksum yt-dlp tidak ditemukan")
+    with open(current, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() == want:
+            print("same"); sys.exit(0)
+    data = get("yt-dlp")
+    if hashlib.sha256(data).hexdigest() != want:
+        sys.exit("berkas yt-dlp rusak saat diunduh")
+    with open(dest, "wb") as f:
+        f.write(data)
+    print("new")
+except OSError as e:
+    sys.exit("tidak bisa mengunduh: " + str(e))
+"#;
+        let active = dir.join(active_ytdlp(dir));
+        let tmp = dir.join("download.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let run = |args: &[&std::ffi::OsStr]| {
+            std::process::Command::new(python).envs(env.clone()).args(args).output().map_err(|e| e.to_string())
+        };
+        let out = run(&["-c".as_ref(), SCRIPT.as_ref(), base.as_ref(), active.as_os_str(), tmp.as_os_str()])?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        if String::from_utf8_lossy(&out.stdout).trim() != "new" {
+            return Ok(None);
+        }
+        let (new, old) = (ytdlp_file_version(&tmp), ytdlp_file_version(&active));
+        if new.is_none() || new <= old {
+            // Kanal stabil bisa lebih lama daripada versi harian yang sudah dipakai.
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(None);
+        }
+        // Dicoba dulu: versi baru mungkin butuh Python yang lebih baru daripada bawaan APK.
+        let test = run(&[tmp.as_os_str(), "--version".as_ref()])?;
+        if !test.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("yt-dlp versi baru tidak cocok dengan aplikasi ini. Perbarui TontonanKu dulu.".into());
+        }
+        let version = String::from_utf8_lossy(&test.stdout).trim().to_string();
+        let name = format!("yt-dlp-{}", version.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_"));
+        std::fs::rename(&tmp, dir.join(&name)).map_err(|e| e.to_string())?;
+        let pointer = dir.join("current.tmp");
+        std::fs::write(&pointer, &name).and_then(|_| std::fs::rename(&pointer, dir.join(CURRENT))).map_err(|e| e.to_string())?;
+        Ok(Some(version))
+    }
+
+    /// Membuang yt-dlp hasil pembaruan lama yang tidak dipakai lagi (saat aplikasi dimulai).
+    pub fn clean_old_ytdlp() {
+        let Some(dir) = dirs().map(|d| d.tools.join("yt-dlp")) else { return };
+        let active = active_ytdlp(&dir);
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name != active && (name.starts_with("yt-dlp-") || name == "download.tmp") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
     /// Pesan bila penyiapan alat gagal.
     pub fn error() -> Option<String> {
         let d = dirs()?;
@@ -267,7 +386,11 @@ pub mod android {
     pub fn tool_path(tool: super::Tool) -> Option<PathBuf> {
         let d = dirs()?;
         Some(match tool {
-            super::Tool::YtDlp => d.tools.join("yt-dlp").join("yt-dlp"),
+            super::Tool::YtDlp => {
+                let dir = d.tools.join("yt-dlp");
+                let name = active_ytdlp(&dir);
+                dir.join(name)
+            }
             super::Tool::Ffmpeg => d.native.join("libffmpeg.so"),
             super::Tool::Ffprobe => d.native.join("libffprobe.so"),
             super::Tool::Deno => d.native.join("libqjs.so"),
@@ -334,6 +457,126 @@ pub fn ytdlp_tool_args() -> Vec<String> {
         args.push(format!("{runtime}:{}", js.to_string_lossy()));
     }
     args
+}
+
+/// "2026.12.12" → `[2026, 12, 12]`; versi harian punya angka keempat.
+pub fn version_parts(v: &str) -> Vec<u64> {
+    v.trim().split('.').map_while(|p| p.parse().ok()).collect()
+}
+
+/// Kanal yt-dlp. Versi harian (nightly) memuat perbaikan YouTube paling baru.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Nightly,
+}
+
+/// Bertambah setiap yt-dlp berhasil diperbarui.
+static YTDLP_GENERATION: AtomicU64 = AtomicU64::new(0);
+static YTDLP_UPDATING: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+
+pub fn ytdlp_generation() -> u64 {
+    YTDLP_GENERATION.load(Ordering::SeqCst)
+}
+
+pub async fn ytdlp_version(app: &AppHandle) -> Option<String> {
+    let out = command(app, Tool::YtDlp).ok()?.arg("--version").output().await.ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+async fn update_ytdlp_now(app: &AppHandle, channel: Channel) -> AppResult<Option<String>> {
+    if cfg!(target_os = "android") {
+        let repo = match channel {
+            Channel::Stable => "yt-dlp/yt-dlp",
+            Channel::Nightly => "yt-dlp/yt-dlp-nightly-builds",
+        };
+        return tauri::async_runtime::spawn_blocking(move || android::update_ytdlp(repo))
+            .await
+            .map_err(|e| AppError::Other(e.to_string()))?
+            .map_err(|e| AppError::YtDlp(format!("Gagal memperbarui yt-dlp: {e}")));
+    }
+    let before = ytdlp_version(app).await;
+    let cmd = command(app, Tool::YtDlp)?;
+    let out = match channel {
+        Channel::Stable => cmd.arg("-U"),
+        Channel::Nightly => cmd.args(["--update-to", "nightly"]),
+    }
+    .output()
+    .await?;
+    if !out.status.success() {
+        let lines: Vec<String> = [&out.stderr, &out.stdout]
+            .iter()
+            .flat_map(|b| String::from_utf8_lossy(b).lines().map(String::from).collect::<Vec<_>>())
+            .collect();
+        return Err(match crate::downloader::ytdlp::classify_error(&lines) {
+            AppError::YtDlp(m) => AppError::YtDlp(format!("Gagal memperbarui yt-dlp. {m}")),
+            other => other,
+        });
+    }
+    let after = ytdlp_version(app).await;
+    Ok(after.filter(|a| Some(a) != before.as_ref()))
+}
+
+/// Memperbarui yt-dlp. Mengembalikan versi baru, atau `None` bila sudah terbaru.
+pub async fn update_ytdlp(app: &AppHandle, channel: Channel) -> AppResult<Option<String>> {
+    let _guard = YTDLP_UPDATING.lock().await;
+    let result = update_ytdlp_now(app, channel).await?;
+    if result.is_some() {
+        YTDLP_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok(result)
+}
+
+/// Dipanggil saat YouTube menolak unduhan (mis. HTTP 403): yt-dlp diperbarui ke versi
+/// harian. `true` bila yt-dlp sekarang lebih baru daripada saat unduhan dimulai
+/// (`since`), jadi unduhan layak diulang. Beberapa unduhan yang gagal bersamaan
+/// berbagi satu pembaruan.
+pub async fn refresh_ytdlp(app: &AppHandle, since: u64) -> bool {
+    let mut last = YTDLP_UPDATING.lock().await;
+    if ytdlp_generation() != since {
+        return true;
+    }
+    if last.map(|t| t.elapsed() < Duration::from_secs(10 * 60)).unwrap_or(false) {
+        return false;
+    }
+    match update_ytdlp_now(app, Channel::Nightly).await {
+        Ok(v) => {
+            *last = Some(Instant::now());
+            if v.is_some() {
+                YTDLP_GENERATION.fetch_add(1, Ordering::SeqCst);
+            }
+            v.is_some()
+        }
+        Err(e) => {
+            log::warn!("yt-dlp tidak bisa diperbarui: {e}");
+            false
+        }
+    }
+}
+
+const YTDLP_CHECKED: &str = "ytdlp_checked_at";
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Memeriksa yt-dlp baru sekali sehari. YouTube sering berubah, dan yt-dlp lama
+/// berhenti bisa mengunduh (HTTP 403) tanpa pembaruan.
+pub fn start_ytdlp_worker(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        loop {
+            let db = &app.state::<crate::state::AppState>().db;
+            let checked: i64 = db.get_setting(YTDLP_CHECKED).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+            if path(Tool::YtDlp).is_some() && crate::wifi::downloads_allowed() && crate::db::now_ms() - checked > DAY_MS {
+                match update_ytdlp(&app, Channel::Stable).await {
+                    Ok(_) => {
+                        let _ = db.set_setting(YTDLP_CHECKED, &crate::db::now_ms().to_string());
+                    }
+                    Err(e) => log::info!("pemeriksaan yt-dlp dilewati: {e}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
+    });
 }
 
 /// Lokasi alat yang siap dipakai, atau `None` bila belum diunduh.
@@ -614,6 +857,50 @@ mod tests {
         assert_eq!(std::fs::read(out.join("usr/lib/libpython3.so")).unwrap(), b"elf");
         assert!(std::fs::symlink_metadata(out.join("usr/lib/libpython3.so")).unwrap().file_type().is_symlink());
         assert!(!dir.join("luar").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn compares_ytdlp_versions() {
+        assert_eq!(version_parts("2026.12.12\n"), vec![2026, 12, 12]);
+        assert!(version_parts("2026.12.12.232903") > version_parts("2026.12.12"));
+        assert!(version_parts("2026.12.6") < version_parts("2026.12.12"));
+        assert!(version_parts("2025.11.12") < version_parts("2026.8.19"));
+    }
+
+    #[test]
+    fn picks_active_ytdlp() {
+        let dir = std::env::temp_dir().join(format!("ttk-ytdlp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(android::active_ytdlp(&dir), "yt-dlp");
+        // Penunjuk ke berkas yang tidak ada, atau ke luar folder, diabaikan.
+        std::fs::write(dir.join("current"), "yt-dlp-2026.12.12").unwrap();
+        assert_eq!(android::active_ytdlp(&dir), "yt-dlp");
+        std::fs::write(dir.join("yt-dlp-2026.12.12"), "x").unwrap();
+        assert_eq!(android::active_ytdlp(&dir), "yt-dlp-2026.12.12");
+        std::fs::write(dir.join("current"), "yt-dlp-/../../x").unwrap();
+        assert_eq!(android::active_ytdlp(&dir), "yt-dlp");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Butuh internet dan Python: `TTK_YTDLP=<yt-dlp lama> cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn updates_ytdlp_for_real() {
+        let old = std::env::var("TTK_YTDLP").expect("TTK_YTDLP");
+        let dir = std::env::temp_dir().join(format!("ttk-ytdlp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(old, dir.join("yt-dlp")).unwrap();
+        let before = android::ytdlp_file_version(&dir.join("yt-dlp")).unwrap();
+        let run = |repo: &str| android::update_ytdlp_in(&dir, Path::new("python3"), vec![], &format!("https://github.com/{repo}/releases/latest/download/"));
+        let v = run("yt-dlp/yt-dlp").unwrap().expect("harus diperbarui");
+        println!("{before:?} -> {v}");
+        assert!(version_parts(&v) > before);
+        assert_eq!(android::active_ytdlp(&dir), format!("yt-dlp-{v}"));
+        assert_eq!(run("yt-dlp/yt-dlp").unwrap(), None);
+        println!("nightly: {:?}", run("yt-dlp/yt-dlp-nightly-builds").unwrap());
+        // Kembali ke kanal stabil tidak menurunkan versi.
+        assert_eq!(run("yt-dlp/yt-dlp").unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

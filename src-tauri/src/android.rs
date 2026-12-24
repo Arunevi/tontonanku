@@ -1,0 +1,77 @@
+//! Jembatan ke `TtkPlugin.kt`: hal yang hanya bisa dilakukan lewat Android sendiri.
+//! Di sistem lain semua fungsi mengembalikan nilai netral, supaya pemanggilnya
+//! tidak perlu `cfg` di mana-mana.
+
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+
+use tauri::{plugin::TauriPlugin, AppHandle, Wry};
+
+use crate::error::{AppError, AppResult};
+
+#[cfg(target_os = "android")]
+struct Handle(tauri::plugin::PluginHandle<Wry>);
+
+pub fn init() -> TauriPlugin<Wry> {
+    tauri::plugin::Builder::new("ttk")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            {
+                use tauri::Manager;
+                let handle = _api.register_android_plugin("id.tontonanku.app", "TtkPlugin")?;
+                _app.manage(Handle(handle));
+            }
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+async fn call(app: &AppHandle, command: &str, args: serde_json::Value) -> AppResult<serde_json::Value> {
+    use tauri::Manager;
+    let handle = app.state::<Handle>().0.clone();
+    handle.run_mobile_plugin_async(command, args).await.map_err(|e| AppError::Other(e.to_string()))
+}
+
+#[cfg(not(target_os = "android"))]
+async fn call(_app: &AppHandle, command: &str, _args: serde_json::Value) -> AppResult<serde_json::Value> {
+    Err(AppError::Other(format!("{command} hanya ada di Android.")))
+}
+
+fn text(v: &serde_json::Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().to_string()
+}
+
+pub async fn read_clipboard(app: &AppHandle) -> AppResult<String> {
+    Ok(text(&call(app, "readClipboard", serde_json::json!({})).await?, "text"))
+}
+
+/// "started" | "denied" | "signature" (lihat `TtkPlugin.installApk`).
+pub async fn install_apk(app: &AppHandle, path: &std::path::Path) -> AppResult<String> {
+    Ok(text(&call(app, "installApk", serde_json::json!({ "path": path })).await?, "state"))
+}
+
+/// Izin menulis di folder Movies milik HP.
+#[derive(Debug, Clone)]
+pub struct StorageAccess {
+    pub granted: bool,
+    pub movies_dir: std::path::PathBuf,
+}
+
+fn access(v: serde_json::Value) -> StorageAccess {
+    StorageAccess { granted: v["granted"].as_bool().unwrap_or(false), movies_dir: text(&v, "moviesDir").into() }
+}
+
+pub async fn storage_access(app: &AppHandle, ask: bool) -> AppResult<StorageAccess> {
+    let command = if ask { "requestStorage" } else { "storageState" };
+    Ok(access(call(app, command, serde_json::json!({})).await?))
+}
+
+/// Menyalin `path` ke tempat yang dipilih pengguna. `false` bila dibatalkan.
+pub async fn save_document(app: &AppHandle, path: &std::path::Path, name: &str) -> AppResult<bool> {
+    Ok(text(&call(app, "saveDocument", serde_json::json!({ "path": path, "name": name })).await?, "state") == "done")
+}
+
+/// Menyalin berkas yang dipilih pengguna ke `path`. `false` bila dibatalkan.
+pub async fn open_document(app: &AppHandle, path: &std::path::Path) -> AppResult<bool> {
+    Ok(text(&call(app, "openDocument", serde_json::json!({ "path": path })).await?, "state") == "done")
+}

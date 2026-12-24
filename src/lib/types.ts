@@ -450,3 +450,40 @@ export interface HostInfo {
   members: string[];
   failed: string[];
 }
+
+/** Folder video dan apakah isinya selamat saat aplikasi dicopot (Android). */
+export interface StorageLocation {
+  dir: string;
+  safe: boolean;
+  /** Jumlah video yang masih di folder yang ikut terhapus. */
+  atRisk: number;
+}
+
+export interface MoveProgress {
+  index: number;
+  count: number;
+  title: string;
+  done: boolean;
+  failed: number;
+}
+
+/** Cadangan dari pemasangan sebelumnya yang ditemukan di folder video. */
+export interface FoundBackup {
+  createdAt: number;
+  device: string;
+  videos: number;
+  present: number;
+  collections: number;
+}
+
+export interface RestoreResult {
+  videos: number;
+  missing: number;
+  collections: number;
+  subscriptions: number;
+}
+
+export interface MissingInfo {
+  total: number;
+  downloadable: number;
+}

@@ -1,6 +1,6 @@
 [package]
 name = "tontonanku"
-version = "0.2.11"
+version = "0.2.12"
 description = "TontonanKu — unduh video dan tonton offline"
 authors = ["TontonanKu"]
 edition = "2021"
@@ -29,6 +29,11 @@ log = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tiny_http = "0.12"
+sha2 = "0.11"
+
+# Tombol Tempel: clipboard dibaca langsung, tanpa konfirmasi "Paste" dari WebView.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3", default-features = false }
 
 # Membaca nama Wi-Fi (unduh hanya di Wi-Fi pilihan).
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, Laptop, LoaderCircle, Monitor, Moon, RefreshCw, Sun, Wifi, WifiOff } from "@lucide/svelte";
+  import { Download, History, Save, ShieldCheck, CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, Laptop, LoaderCircle, Monitor, Moon, RefreshCw, Sun, Wifi, WifiOff } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { api, isAndroid, isTauri } from "../api";
   import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
-  import type { Quality, ToolInfo, WifiInfo } from "../types";
+  import type { MissingInfo, Quality, ToolInfo, WifiInfo } from "../types";
   import Segmented from "../components/Segmented.svelte";
   import ToolsSetup from "../components/ToolsSetup.svelte";
 
@@ -81,6 +81,42 @@
       store.error(e);
     }
   }
+
+  let backupBusy = $state(false);
+  let missing = $state<MissingInfo | null>(null);
+
+  $effect(() => {
+    void store.libraryVersion;
+    api.backupMissing().then((m) => (missing = m)).catch(() => {});
+  });
+
+  async function withBackup(title: string, fn: () => Promise<void>) {
+    backupBusy = true;
+    try {
+      await fn();
+    } catch (e) {
+      store.error(e, title);
+    } finally {
+      backupBusy = false;
+      missing = await api.backupMissing().catch(() => missing);
+    }
+  }
+
+  const exportBackup = () =>
+    withBackup("Cadangan gagal disimpan", async () => {
+      if (await api.backupExport()) store.toast({ tone: "success", title: "Cadangan disimpan" });
+    });
+  const importBackup = () =>
+    withBackup("Cadangan gagal dipulihkan", async () => {
+      const r = await api.backupImport();
+      if (r) await store.afterRestore(r);
+    });
+  const downloadMissing = () =>
+    withBackup("Gagal menambahkan ke antrean", async () => {
+      const n = await api.backupDownloadMissing();
+      store.toast(n ? { tone: "success", title: `${n} unduhan masuk antrean` } : { tone: "info", title: "Semuanya sudah ada di antrean" });
+    });
+  const forgetMissing = () => withBackup("Gagal", () => api.backupForgetMissing());
 
   async function updateYtdlp() {
     updating = true;
@@ -267,12 +303,59 @@
   </section>
 
   <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Cadangan</h2>
+    {#if isAndroid || store.storage?.safe === false}
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
+        {@render row(
+          "Penyimpanan aman",
+          store.storage?.safe
+            ? "Video ada di folder Movies/TontonanKu, jadi tidak ikut terhapus saat aplikasi dicopot."
+            : `${store.storage?.atRisk ? `${store.storage.atRisk} video` : "Video"} masih di folder aplikasi dan ikut terhapus saat aplikasi dicopot.`,
+        )}
+        {#if store.storage?.safe}
+          <span class="flex items-center gap-2 text-[13px] text-emerald-500"><CircleCheck class="size-4" /> Aman</span>
+        {:else}
+          <button class="btn-primary" onclick={() => store.makeStorageSafe()} disabled={store.storageBusy}>
+            {#if store.storageBusy}<LoaderCircle class="size-4 animate-spin" /> Memindah…{:else}<ShieldCheck class="size-4" /> Pindahkan{/if}
+          </button>
+        {/if}
+      </div>
+    {/if}
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
+      {@render row(
+        "Cadangkan dan pulihkan",
+        "Koleksi, favorit, posisi tonton, dan langganan. Cadangan otomatis selalu ada di folder video; simpan salinannya sendiri untuk pindah perangkat. Berkas videonya tidak ikut.",
+      )}
+      <div class="flex flex-wrap gap-2">
+        <button class="btn-soft" onclick={exportBackup} disabled={backupBusy}><Save class="size-4" /> Cadangkan</button>
+        <button class="btn-soft" onclick={importBackup} disabled={backupBusy}><History class="size-4" /> Pulihkan</button>
+      </div>
+    </div>
+    {#if missing?.total}
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
+        {@render row(
+          `${missing.total} video dari cadangan belum ada di sini`,
+          missing.downloadable
+            ? "Begitu diunduh atau diterima lagi, favorit, posisi, dan koleksinya kembali sendiri."
+            : "Video ini tidak punya alamat sumber. Kirim lagi dari perangkat lain, dan keterangannya kembali sendiri.",
+        )}
+        <div class="flex flex-wrap gap-2">
+          {#if missing.downloadable}
+            <button class="btn-soft" onclick={downloadMissing} disabled={backupBusy}><Download class="size-4" /> Unduh lagi {missing.downloadable}</button>
+          {/if}
+          <button class="btn-ghost text-muted" onclick={forgetMissing} disabled={backupBusy}>Abaikan</button>
+        </div>
+      </div>
+    {/if}
+  </section>
+
+  <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Mesin pengunduh</h2>
     {#if store.tools && !store.tools.ready}
       <div class="px-6 py-5"><ToolsSetup /></div>
     {/if}
     <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
-      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}` : "Belum terpasang. Unduh alat pengunduh di atas.")}
+      {@render row("yt-dlp", tools?.ytdlpVersion ? `Versi ${tools.ytdlpVersion}. Diperiksa otomatis setiap hari.` : "Belum terpasang. Unduh alat pengunduh di atas.")}
       <button class="btn-soft" onclick={updateYtdlp} disabled={updating || !tools?.ytdlpVersion}>
         {#if updating}<LoaderCircle class="size-4 animate-spin" /> Memperbarui…{:else}<RefreshCw class="size-4" /> Perbarui yt-dlp{/if}
       </button>
@@ -284,7 +367,7 @@
       </div>
     {/if}
     <div class="flex gap-8 px-6 py-5 text-[13px]">
-      {#each [["ffmpeg", tools?.ffmpegFound], ["Deno (runtime JS untuk YouTube)", tools?.denoFound]] as [name, ok] (name)}
+      {#each [["ffmpeg", tools?.ffmpegFound], [isAndroid ? "QuickJS (runtime JS untuk YouTube)" : "Deno (runtime JS untuk YouTube)", tools?.denoFound]] as [name, ok] (name)}
         <span class="flex items-center gap-2 {ok ? 'text-fg' : 'text-muted'}">
           {#if ok}<CircleCheck class="size-4 text-emerald-500" />{:else}<CircleAlert class="size-4 text-amber-400" />{/if}
           {name} {ok ? "siap" : "tidak ditemukan"}
@@ -337,7 +420,11 @@
         <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-fg/8">
           <div class="h-full rounded-full bg-accent transition-[width] duration-300" style="width: {progress.total ? Math.min(100, (progress.downloaded / progress.total) * 100) : 100}%"></div>
         </div>
-        <p class="mt-2 text-xs text-muted">Aplikasi akan tertutup sebentar lalu terbuka lagi dengan versi baru. Unduhan yang sedang berjalan akan dihentikan.</p>
+        <p class="mt-2 text-xs text-muted">
+          {isAndroid
+            ? "Setelah terunduh, Android membuka jendela pemasang. Tekan Update di sana, lalu buka lagi TontonanKu."
+            : "Aplikasi akan tertutup sebentar lalu terbuka lagi dengan versi baru. Unduhan yang sedang berjalan akan dihentikan."}
+        </p>
       </div>
     {/if}
     {#if store.update?.available && store.update.notes}
