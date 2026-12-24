@@ -3,6 +3,8 @@
 # Begitu layar terkunci atau aplikasi ditinggalkan, activity menjeda WebView dan jendelanya
 # dianggap tersembunyi, lalu Chromium menghentikan videonya. Selama PlaybackService hidup,
 # WebView ditahan tetap "terlihat"; setelahnya keadaan yang sebenarnya diterapkan kembali.
+#
+# Berkas ini harus di akar repo: `tauri android build` menjalankan cargo dari sini, bukan dari src-tauri.
 [env]
 WRY_RUSTWEBVIEW_CLASS_EXTENSION = """
     private var heldAwake = false
