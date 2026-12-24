@@ -540,6 +540,8 @@ export function createMockBackend(): Backend {
     readClipboard: () => navigator.clipboard.readText(),
     takeShared: async () => "",
     askNotifications: async () => {},
+    playerState: async () => false,
+    enterPip: async () => {},
     videoMarks: async (id) => mockMarks(id),
     refreshVideoMarks: async (id) => (await delay(300), mockMarks(id)),
     // `?hp=1` meniru HP Android yang belum memakai folder aman; `?pulih=1` meniru pasang ulang.

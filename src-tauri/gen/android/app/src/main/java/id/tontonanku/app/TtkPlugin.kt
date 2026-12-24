@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -31,7 +32,7 @@ import java.security.MessageDigest
 /**
  * Hal-hal yang hanya bisa dilakukan lewat Android sendiri: membaca clipboard, memasang APK
  * pembaruan, izin menyimpan di folder Movies, memilih berkas cadangan, menerima tautan dari
- * menu Bagikan, notifikasi unduhan, dan izin jaringan lokal.
+ * menu Bagikan, notifikasi unduhan, izin jaringan lokal, dan pemutar di latar atau PiP.
  * Dipanggil dari Rust (`android.rs`).
  */
 @TauriPlugin(
@@ -100,6 +101,48 @@ class TtkPlugin(private val activity: Activity) : Plugin(activity) {
   @PermissionCallback
   fun notificationsPermission(invoke: Invoke) {
     invoke.resolve()
+  }
+
+  // ---------- Pemutar video ----------
+
+  /** Keadaan pemutar untuk layar kunci, notifikasi, dan PiP. Menjawab apakah HP ini punya PiP. */
+  @Command
+  fun playerState(invoke: Invoke) {
+    val args = invoke.getArgs()
+    val active = args.optBoolean("active", false)
+    val state = if (!active) null else PlayerState(
+      playing = args.optBoolean("playing", false),
+      title = args.getString("title", "") ?: "",
+      artist = args.getString("artist", "") ?: "",
+      artwork = args.getString("artwork", null),
+      position = (args.optDouble("position", 0.0) * 1000).toLong(),
+      duration = (args.optDouble("duration", 0.0) * 1000).toLong(),
+      rate = args.optDouble("rate", 1.0).toFloat(),
+      hasNext = args.optBoolean("hasNext", false)
+    )
+    val source = args.optJSONArray("rect")?.takeIf { it.length() == 4 }?.let {
+      Rect(it.optInt(0), it.optInt(1), it.optInt(2), it.optInt(3))
+    }
+    activity.runOnUiThread {
+      val main = activity as? MainActivity
+      try {
+        PlaybackService.update(activity.applicationContext, state)
+        main?.setPip(active && args.optBoolean("autoPip", false), args.optInt("width", 0), args.optInt("height", 0), source)
+      } catch (e: Exception) {
+        Log.w(TAG, "keadaan pemutar gagal diteruskan", e)
+      }
+      val out = JSObject()
+      out.put("pip", main?.pipSupported == true)
+      invoke.resolve(out)
+    }
+  }
+
+  @Command
+  fun enterPip(invoke: Invoke) {
+    activity.runOnUiThread {
+      if ((activity as? MainActivity)?.enterPip() == true) invoke.resolve()
+      else invoke.reject("Izinkan Picture in Picture untuk TontonanKu di Pengaturan HP, lalu coba lagi.")
+    }
   }
 
   // ---------- Jaringan lokal ----------

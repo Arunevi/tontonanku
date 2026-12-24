@@ -356,7 +356,7 @@ pub async fn refresh_video_marks(app: AppHandle, id: String) -> AppResult<crate:
     blocking(move || crate::marks::refresh(&app, &id)).await
 }
 
-// ---------- Android: bagikan dan notifikasi ----------
+// ---------- Android: bagikan, notifikasi, dan pemutar ----------
 
 /// Teks yang dibagikan ke TontonanKu dari aplikasi lain, atau kosong.
 #[tauri::command]
@@ -367,6 +367,17 @@ pub async fn take_shared(app: AppHandle) -> AppResult<String> {
 #[tauri::command]
 pub async fn ask_notifications(app: AppHandle) -> AppResult<()> {
     if cfg!(target_os = "android") { crate::android::ask_notifications(&app).await } else { Ok(()) }
+}
+
+/// Keadaan pemutar untuk layar kunci, notifikasi media, dan PiP Android. `true` bila ada PiP.
+#[tauri::command]
+pub async fn player_state(app: AppHandle, state: crate::android::PlayerState) -> AppResult<bool> {
+    if cfg!(target_os = "android") { crate::android::player_state(&app, &state).await } else { Ok(false) }
+}
+
+#[tauri::command]
+pub async fn enter_pip(app: AppHandle) -> AppResult<()> {
+    if cfg!(target_os = "android") { crate::android::enter_pip(&app).await } else { Ok(()) }
 }
 
 // ---------- Clipboard ----------
