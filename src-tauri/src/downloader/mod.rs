@@ -702,6 +702,7 @@ async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
             };
             library::allow_path(app, &path);
             let _ = app.emit(library::EVENT_LIBRARY_CHANGED, &video_id);
+            crate::marks::prefetch(app, &video_id);
             // Subtitle gagal (mis. HTTP 429): masukkan antrean untuk dicoba lagi nanti.
             if !extra && !job.quality.is_audio() && ytdlp::subtitles_failed(&stderr_tail) {
                 subtitles::queue_retry(app, &video_id, subtitles::DEFAULT_LANGS, warning.as_deref());

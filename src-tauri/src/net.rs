@@ -33,6 +33,36 @@ pub fn friendly_error(stderr: &str) -> String {
     }
 }
 
+/// Permintaan GET kecil. Mengembalikan kode status dan isinya.
+pub fn get(url: &str) -> AppResult<(u16, String)> {
+    let offline = || AppError::Other("Tidak bisa terhubung ke internet. Periksa koneksi lalu coba lagi.".into());
+    #[cfg(target_os = "android")]
+    let out = {
+        // Android tidak punya `curl`; Python dari APK dipakai. Baris terakhir = kode status.
+        const SCRIPT: &str = r#"
+import sys, urllib.request, urllib.error
+req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "TontonanKu"})
+try:
+    with urllib.request.urlopen(req, timeout=20) as r:
+        body, code = r.read(), r.status
+except urllib.error.HTTPError as e:
+    body, code = e.read(), e.code
+sys.stdout.buffer.write(body + b"\n" + str(code).encode())
+"#;
+        use crate::tools::android;
+        let python = android::python().filter(|_| android::ready()).ok_or_else(offline)?;
+        std::process::Command::new(python).envs(android::env()).args(["-c", SCRIPT, url]).output()?
+    };
+    #[cfg(not(target_os = "android"))]
+    let out = curl().args(["-sSL", "--max-time", "20", "-H", USER_AGENT, "-w", "\n%{http_code}", url]).output()?;
+    if !out.status.success() {
+        return Err(offline());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, code) = text.rsplit_once('\n').ok_or_else(offline)?;
+    Ok((code.trim().parse().map_err(|_| offline())?, body.to_string()))
+}
+
 /// Ukuran berkas di `url` (mengikuti redirect), bila server memberitahukannya.
 pub fn content_length(url: &str) -> Option<u64> {
     let out = curl()

@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">"TontonanKu"</string>
     <string name="main_activity_title">"TontonanKu"</string>
+    <string name="share_label">Unduh di TontonanKu</string>
 </resources>

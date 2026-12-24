@@ -135,6 +135,12 @@ CREATE TABLE IF NOT EXISTS pending_restore (
     data         TEXT NOT NULL,
     collections  TEXT NOT NULL DEFAULT '[]'
 );
+"#, r#"
+-- Bab dan bagian sponsor tiap video (JSON, lihat marks.rs).
+CREATE TABLE IF NOT EXISTS video_marks (
+    video_id  TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    data      TEXT NOT NULL
+);
 "#];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +320,9 @@ pub struct Settings {
     /// Wi-Fi yang boleh dipakai untuk mengunduh. Kosong = semua jaringan boleh.
     #[serde(default)]
     pub wifi_allowed: Vec<String>,
+    /// Jenis bagian YouTube yang dilompati otomatis (lihat `marks::CATEGORIES`). Kosong = mati.
+    #[serde(default)]
+    pub skip_segments: Vec<String>,
 }
 
 pub fn now_ms() -> i64 {
@@ -395,6 +404,10 @@ impl Db {
                 .get_setting("wifi_allowed")?
                 .and_then(|v| serde_json::from_str(&v).ok())
                 .unwrap_or_default(),
+            skip_segments: self
+                .get_setting("skip_segments")?
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_else(|| vec!["sponsor".into()]),
         })
     }
 
@@ -406,6 +419,7 @@ impl Db {
         self.set_setting("autoplay_next", if s.autoplay_next { "1" } else { "0" })?;
         self.set_setting("lan_enabled", if s.lan_enabled { "1" } else { "0" })?;
         self.set_setting("device_name", &s.device_name)?;
+        self.set_setting("skip_segments", &serde_json::to_string(&s.skip_segments).unwrap_or_else(|_| "[]".into()))?;
         self.set_setting("wifi_allowed", &serde_json::to_string(&s.wifi_allowed).unwrap_or_else(|_| "[]".into()))?;
         Ok(())
     }
