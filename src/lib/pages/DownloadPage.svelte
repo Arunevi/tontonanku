@@ -42,6 +42,13 @@
   let playlist = $state<InspectResult | null>(null);
   let single = $state<InspectResult | null>(null);
 
+  // Playlist dari menu Bagikan Android.
+  $effect(() => {
+    if (!store.sharedPlaylist) return;
+    playlist = store.sharedPlaylist;
+    store.sharedPlaylist = null;
+  });
+
   function toggleQuality(q: Quality) {
     if (qualities.includes(q)) {
       if (qualities.length > 1) qualities = qualities.filter((x) => x !== q);

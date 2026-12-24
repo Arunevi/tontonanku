@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Download, History, Save, ShieldCheck, CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, Laptop, LoaderCircle, Monitor, Moon, RefreshCw, Sun, Wifi, WifiOff } from "@lucide/svelte";
+  import { Check, Download, History, Save, ShieldCheck, CircleArrowUp, CircleAlert, CircleCheck, ExternalLink, FolderOpen, Laptop, LoaderCircle, Monitor, Moon, RefreshCw, Sun, Wifi, WifiOff } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { api, isAndroid, isTauri } from "../api";
   import { formatBytes, qualityChoices, qualityLabel, toAppError } from "../format";
   import { store } from "../store.svelte";
-  import type { MissingInfo, Quality, ToolInfo, WifiInfo } from "../types";
+  import { segmentLabels } from "../marks";
+  import type { MissingInfo, Quality, SegmentCategory, ToolInfo, WifiInfo } from "../types";
   import Segmented from "../components/Segmented.svelte";
   import ToolsSetup from "../components/ToolsSetup.svelte";
 
@@ -48,6 +49,11 @@
     if (on) list.push(name);
     await store.saveSettings({ wifiAllowed: list });
     setTimeout(loadWifi, 600);
+  }
+
+  function toggleSkip(id: SegmentCategory) {
+    const list = s.skipSegments ?? [];
+    store.saveSettings({ skipSegments: list.includes(id) ? list.filter((x) => x !== id) : [...list, id] });
   }
 
   async function askPermission() {
@@ -257,6 +263,28 @@
           <Sun class="size-4" /> Terang
         </button>
       </div>
+    </div>
+  </section>
+
+  <section class="card divide-y divide-line">
+    <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Pemutar</h2>
+    <div class="flex flex-col gap-4 px-4 py-5 md:px-6">
+      {@render row(
+        "Lompati otomatis di video YouTube",
+        "Pilih bagian yang dilewati saat menonton. Matikan semuanya untuk menonton utuh.",
+      )}
+      <div class="flex flex-wrap gap-2">
+        {#each Object.entries(segmentLabels) as [id, label] (id)}
+          {const on = $derived((s.skipSegments ?? []).includes(id as SegmentCategory))}
+          <button class={on ? "chip-active h-9 px-4" : "chip h-9 px-4"} aria-pressed={on} onclick={() => toggleSkip(id as SegmentCategory)}>
+            {#if on}<Check class="size-3.5" />{/if}{label}
+          </button>
+        {/each}
+      </div>
+      <p class="text-xs leading-relaxed text-muted">
+        Penandanya dari SponsorBlock (sponsor.ajay.app), kiriman sukarelawan, jadi tidak semua video punya. Hanya potongan sidik jari ID video yang dikirim ke
+        sana, dan hasilnya disimpan supaya berlaku juga saat offline.
+      </p>
     </div>
   </section>
 

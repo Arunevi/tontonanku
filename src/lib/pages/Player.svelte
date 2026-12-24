@@ -6,6 +6,7 @@
     ChevronDown,
     ChevronUp,
     ListVideo,
+    List,
     Send,
     Users,
     Download,
@@ -39,7 +40,8 @@
   import { api, CONVERT_EXTENSIONS } from "../api";
   import { formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
-  import type { Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
+  import type { Marks, Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
+  import { buildSkips, chapterAt, skipAt, type Skip } from "../marks";
   import { videoMenu } from "../menus";
   import { copyText } from "../clipboard";
   import { claimVideo, ownsVideo, parkVideo, releaseVideo, videoInPip, type MediaOwner } from "../media";
@@ -84,7 +86,7 @@
   let subtitleLang = $state<string | null>(localStorage.getItem("ttk.subs") || null);
   /** Menu kontrol yang terbuka: Pengaturan (dengan halaman di dalamnya), Subtitle, atau Putar ulang. */
   let menu = $state<"settings" | "subs" | "repeat" | null>(null);
-  let settingsPage = $state<"main" | "quality" | "speed" | "subs">("main");
+  let settingsPage = $state<"main" | "quality" | "speed" | "subs" | "chapters">("main");
   /** Klik pada video yang hanya menutup menu tidak ikut memutar/menjeda. */
   let swallowClick = false;
   let menuBox = $state<HTMLElement>();
@@ -186,6 +188,43 @@
         ];
     return list.filter((o) => !have.has(o.lang));
   });
+
+  // ---------- Bab dan bagian sponsor ----------
+
+  let marks = $state<Marks | null>(null);
+  const chapters = $derived((marks?.chapters ?? []).filter((c) => c.start < duration));
+  const chapter = $derived(chapterAt(chapters, current));
+  // Anggota nonton bareng mengikuti posisi tuan rumah, jadi tidak melompat sendiri.
+  const skips = $derived(
+    store.party?.role === "member" ? [] : buildSkips(marks?.segments ?? [], store.settings?.skipSegments ?? [], duration),
+  );
+  /** Bagian yang ingin ditonton pengguna: dibatalkan lompatannya, atau sengaja dibuka lewat bilah waktu. */
+  let keepSkips = new Set<number>();
+  let skipNotice = $state<Skip | null>(null);
+  let skipTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function autoSkip(time: number) {
+    if (!el || el.paused || el.seeking || pendingSwitch || firstLoad) return;
+    const s = skipAt(skips, time);
+    if (!s || keepSkips.has(s.start)) return;
+    el.currentTime = s.end;
+    skipNotice = s;
+    clearTimeout(skipTimer);
+    skipTimer = setTimeout(() => (skipNotice = null), 5000);
+  }
+
+  function undoSkip(s: Skip) {
+    keepSkips.add(s.start);
+    skipNotice = null;
+    if (el) el.currentTime = s.start;
+  }
+
+  /** Pindah ke posisi pilihan pengguna. Bila jatuh di dalam bagian sponsor, bagian itu diputar. */
+  function seekTo(time: number) {
+    const s = skipAt(skips, time);
+    if (s) keepSkips.add(s.start);
+    if (el) el.currentTime = time;
+  }
 
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let saveTimer: ReturnType<typeof setInterval> | undefined;
@@ -606,7 +645,7 @@
     const bar = e.currentTarget as HTMLElement;
     const rect = bar.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    if (el) el.currentTime = ratio * duration;
+    seekTo(ratio * duration);
   }
 
   let hoverRatio = $state<number | null>(null);
@@ -834,7 +873,10 @@
       savePosition();
       controlsVisible = true;
     });
-    on("timeupdate", () => (current = v.currentTime));
+    on("timeupdate", () => {
+      current = v.currentTime;
+      autoSkip(current);
+    });
     on("seeked", () => (current = v.currentTime));
     on("loadedmetadata", onLoaded);
     on("progress", () => {
@@ -960,6 +1002,17 @@
   });
 
   onMount(() => {
+    // Yang tersimpan dulu (juga saat offline), lalu diperbarui bila sudah waktunya.
+    if (!video.remote) {
+      api
+        .videoMarks(video.id)
+        .then((m) => {
+          marks = m;
+          return api.refreshVideoMarks(video.id);
+        })
+        .then((m) => (marks = m))
+        .catch(() => {});
+    }
     if (store.upNext.some((v) => v.id === video.id)) store.removeFromQueue(video.id);
     saveTimer = setInterval(() => !paused && savePosition(), 5000);
     poke();
@@ -980,6 +1033,7 @@
   });
 
   onDestroy(() => {
+    clearTimeout(skipTimer);
     clearInterval(saveTimer);
     clearInterval(countdownTimer);
     clearTimeout(hideTimer);
@@ -1202,6 +1256,14 @@
       </div>
     {/if}
 
+    {#if skipNotice}
+      {const s = $derived(skipNotice)}
+      <div class="absolute {watch ? 'left-4 top-4' : 'left-8 top-32'} flex items-center gap-3 rounded-2xl bg-black/70 px-4 py-3 text-sm backdrop-blur" transition:fly={{ x: -12, duration: 250 }}>
+        {s.label} dilewati ({formatDuration(s.end - s.start)})
+        <button class="font-semibold text-accent hover:underline" onclick={() => undoSkip(s)}>Tonton bagian ini</button>
+      </div>
+    {/if}
+
     {#if resumeOffer != null}
       <div class="absolute {watch ? 'left-4 top-4' : 'left-8 top-32'} flex items-center gap-3 rounded-2xl bg-black/70 px-4 py-3 text-sm backdrop-blur" transition:fly={{ x: -12, duration: 250 }}>
         Diputar dari awal
@@ -1258,14 +1320,32 @@
         <div class="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-hover/bar:h-1.5">
           <div class="absolute inset-y-0 left-0 bg-white/30" style="width: {buffered}%"></div>
           <div class="absolute inset-y-0 left-0 bg-accent" style="width: {progress}%"></div>
+          {#if duration}
+            {#each skips as s (s.start)}
+              <!-- Bagian yang akan dilompati -->
+              <div class="absolute inset-y-0 bg-emerald-400" style="left: {(s.start / duration) * 100}%; width: {((s.end - s.start) / duration) * 100}%"></div>
+            {/each}
+            {#each chapters as c (c.start)}
+              <!-- Celah di awal tiap bab, seperti di YouTube -->
+              {#if c.start > 0}<div class="absolute inset-y-0 w-[3px] -translate-x-1/2 bg-black/80" style="left: {(c.start / duration) * 100}%"></div>{/if}
+            {/each}
+          {/if}
         </div>
         <div
           class="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 scale-0 rounded-full bg-accent shadow transition-transform group-hover/bar:scale-100"
           style="left: {progress}%"
         ></div>
         {#if hoverRatio != null}
-          <div class="absolute -top-8 -translate-x-1/2 rounded-md bg-black/80 px-2 py-1 text-xs tabular-nums" style="left: {hoverRatio * 100}%">
-            {formatDuration(hoverRatio * duration)}
+          {const at = $derived(hoverRatio * duration)}
+          {const hoverSkip = $derived(skipAt(skips, at))}
+          {const hoverChapter = $derived(chapterAt(chapters, at))}
+          <div
+            class="pointer-events-none absolute bottom-6 max-w-56 rounded-md bg-black/80 px-2 py-1 text-center text-xs"
+            style="left: {hoverRatio * 100}%; transform: translateX(-{hoverRatio * 100}%)"
+          >
+            {#if hoverSkip}<p class="truncate font-semibold text-emerald-400">{hoverSkip.label} (dilewati)</p>{/if}
+            {#if hoverChapter}<p class="truncate font-semibold">{hoverChapter.title}</p>{/if}
+            <p class="tabular-nums">{formatDuration(at)}</p>
           </div>
         {/if}
       </div>
@@ -1372,6 +1452,7 @@
               {@render settingRow(Settings2, "Kualitas", qualityLabel(currentFile.label), () => openSettingsPage("quality"))}
               {@render settingRow(Gauge, "Kecepatan", rateLabel(rate), () => openSettingsPage("speed"))}
               {@render settingRow(Captions, "Subtitle", activeSubLabel, () => openSettingsPage("subs"))}
+              {#if chapters.length}{@render settingRow(List, "Bab", chapter?.title ?? `${chapters.length} bab`, () => openSettingsPage("chapters"))}{/if}
               {#if (pipSupported && !audioOnly && !showPip) || (mode === "full" && !showMinBtn)}
                 <div class="mx-2 my-1 h-px bg-white/10"></div>
               {/if}
@@ -1385,6 +1466,20 @@
                   <PanelLeftClose class="size-4 text-white/70" /> Perkecil ke menu kiri
                 </button>
               {/if}
+            {:else if settingsPage === "chapters"}
+              {@render backTo("Bab")}
+              {#each chapters as c (c.start)}
+                <button
+                  class="flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-white/10 {chapter?.start === c.start ? 'text-accent' : ''}"
+                  onclick={() => {
+                    seekTo(c.start);
+                    menu = null;
+                  }}
+                >
+                  <span class="w-12 shrink-0 tabular-nums text-xs leading-5 text-white/60">{formatDuration(c.start)}</span>
+                  <span class="min-w-0 flex-1">{c.title}</span>
+                </button>
+              {/each}
             {:else if settingsPage === "quality"}
               {@render backTo("Kualitas")}
               {#each qualityRows as row (row.label)}
@@ -1463,6 +1558,20 @@
           />
         </div>
         <span class="min-w-0 truncate whitespace-nowrap tabular-nums text-white/80 {tight ? 'ml-1 text-xs' : 'ml-2 text-sm'}">{formatDuration(current)} / {formatDuration(duration)}</span>
+        {#if chapter && barWidth >= 660}
+          <button
+            class="flex min-w-0 shrink items-center gap-1 rounded-full px-2 py-1 text-sm text-white/80 hover:bg-white/10 hover:text-white"
+            onclick={() => {
+              const open = menu === "settings" && settingsPage === "chapters";
+              menu = open ? null : "settings";
+              openSettingsPage("chapters");
+            }}
+            data-menu-toggle
+            title="Daftar bab"
+          >
+            <span class="truncate">{chapter.title}</span><ChevronRight class="size-4 shrink-0" />
+          </button>
+        {/if}
 
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           {#if roomy}

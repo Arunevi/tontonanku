@@ -94,6 +94,9 @@ struct OfferItem {
     files: Vec<SharedFile>,
     thumb: Option<SharedFile>,
     subs: Vec<SharedFile>,
+    /// Bab dan bagian sponsor (berkas `.info.json` tidak ikut dikirim).
+    #[serde(default)]
+    marks: Option<crate::marks::Marks>,
 }
 
 /// Tawaran kiriman. Video pertama ada di kolom lama (`video`, `files`, …) supaya
@@ -115,11 +118,13 @@ struct Offer {
     /// Nama koleksi bila yang dibagikan satu koleksi utuh.
     #[serde(default)]
     collection: Option<String>,
+    #[serde(default)]
+    marks: Option<crate::marks::Marks>,
 }
 
 impl Offer {
     fn first(&self) -> OfferItem {
-        OfferItem { video: self.video.clone(), files: self.files.clone(), thumb: self.thumb.clone(), subs: self.subs.clone() }
+        OfferItem { video: self.video.clone(), files: self.files.clone(), thumb: self.thumb.clone(), subs: self.subs.clone(), marks: self.marks.clone() }
     }
 
     fn items(&self) -> Vec<OfferItem> {
@@ -1022,7 +1027,7 @@ fn offer_item(video: &Video) -> Option<OfferItem> {
         .filter(|s| Path::new(&s.path).exists())
         .map(|s| SharedFile { label: s.lang.clone(), name: file_name(&s.path), size: 0 })
         .collect();
-    Some(OfferItem { video: public_video(video), files, thumb, subs })
+    Some(OfferItem { video: public_video(video), files, thumb, subs, marks: None })
 }
 
 /// Hasil menawarkan kiriman.
@@ -1075,7 +1080,8 @@ pub fn share(app: &AppHandle, peer_id: &str, video_ids: &[String], collection_id
     let mut items: Vec<OfferItem> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for v in &videos {
-        if let Some(item) = offer_item(v) {
+        if let Some(mut item) = offer_item(v) {
+            item.marks = crate::marks::get(app, &v.id).ok();
             ids.push(v.id.clone());
             items.push(item);
         }
@@ -1108,6 +1114,7 @@ pub fn share(app: &AppHandle, peer_id: &str, video_ids: &[String], collection_id
         files: first.files,
         thumb: first.thumb,
         subs: first.subs,
+        marks: first.marks,
         more: rest.collect(),
         collection,
     };
@@ -1148,7 +1155,9 @@ pub fn accept_offer(app: &AppHandle, offer_id: &str) -> AppResult<()> {
             count: offer.more.len() + 1,
             ..Default::default()
         };
+        crate::background::transfer(&offer.offer_id, &progress.title, 0, 0, false);
         let result = receive_all(&app, &offer, ip, &mut progress);
+        crate::background::transfer(&offer.offer_id, "", 0, 0, true);
         progress.done = true;
         match result {
             Ok(id) => {
@@ -1275,6 +1284,7 @@ fn receive_one(
         let base = progress.received;
         let size = match download(addr, &item_path(token, index, "media", &f.label), &dest, |n| {
             let p = TransferProgress { received: base + n, ..progress.clone() };
+            crate::background::transfer(&p.offer_id, &p.title, p.received, p.total, false);
             let _ = app.emit(EVENT_TRANSFER, p);
         }) {
             Ok(n) => n,
@@ -1346,6 +1356,9 @@ fn receive_one(
             v.collection_ids = vec![];
             state.db.upsert_video(&v)?;
         }
+    }
+    if let (Some(m), Ok(None)) = (&item.marks, crate::marks::load(&state.db, &item.video.id)) {
+        let _ = crate::marks::save(&state.db, &item.video.id, m);
     }
     Ok(item.video.id.clone())
 }
@@ -1639,7 +1652,8 @@ mod tests {
             files: vec![file.clone()],
             thumb: None,
             subs: vec![],
-            more: vec![OfferItem { video: video("b", "Dua"), files: vec![file.clone()], thumb: None, subs: vec![] }],
+            more: vec![OfferItem { video: video("b", "Dua"), files: vec![file.clone()], thumb: None, subs: vec![], marks: None }],
+            marks: None,
             collection: Some("Liburan".into()),
         };
         assert_eq!(offer.items().len(), 2);

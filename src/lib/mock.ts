@@ -2,7 +2,7 @@
 // Thumbnail dibuat sebagai SVG lokal, jadi tetap tanpa request internet.
 import type { Backend } from "./api";
 import { descendantIds } from "./collections";
-import type { Collection, DownloadJob, Settings, SubtitleJob, Video } from "./types";
+import type { Collection, DownloadJob, Marks, Settings, SubtitleJob, Video } from "./types";
 
 const palettes = [
   ["#1e1b4b", "#7c3aed", "#f472b6"],
@@ -113,6 +113,7 @@ let settings: Settings = {
   lanEnabled: false,
   deviceName: "MacBook Kamu",
   wifiAllowed: [],
+  skipSegments: ["sponsor"],
 };
 
 const jobListeners = new Set<(j: DownloadJob) => void>();
@@ -176,6 +177,18 @@ setInterval(() => {
     jobListeners.forEach((cb) => cb({ ...j }));
   }
 }, 500);
+
+function mockMarks(id: string): Marks {
+  const d = videos.find((v) => v.id === id)?.duration ?? 600;
+  return {
+    chapters: ["Pembuka", "Persiapan", "Perjalanan dimulai", "Puncak", "Penutup"].map((title, i) => ({ title, start: Math.round((d * i * i) / 25) })),
+    segments: [
+      { start: d * 0.22, end: d * 0.3, category: "sponsor" },
+      { start: d * 0.93, end: d, category: "outro" },
+    ],
+    checkedAt: Date.now(),
+  };
+}
 
 let mockStorage = location.search.includes("hp=1")
   ? { dir: "/storage/emulated/0/Android/data/id.tontonanku.app/files/Movies/TontonanKu", safe: false, atRisk: 12 }
@@ -523,6 +536,10 @@ export function createMockBackend(): Backend {
     onSubscriptionsChanged: async () => () => {},
 
     readClipboard: () => navigator.clipboard.readText(),
+    takeShared: async () => "",
+    askNotifications: async () => {},
+    videoMarks: async (id) => mockMarks(id),
+    refreshVideoMarks: async (id) => (await delay(300), mockMarks(id)),
     // `?hp=1` meniru HP Android yang belum memakai folder aman; `?pulih=1` meniru pasang ulang.
     storageLocation: async () => mockStorage,
     useSafeStorage: async (ask) => {

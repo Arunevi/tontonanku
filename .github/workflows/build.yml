@@ -197,6 +197,10 @@ jobs:
               ok = any(i.file_size == len(want) and z.read(i) == want for i in z.infolist())
           sys.exit(0 if ok else "::error::yt-dlp di APK bukan versi yang baru diambil")
           PY
+          # Kelas yang dipanggil lewat nama tidak boleh dibuang atau diganti namanya oleh R8.
+          for cls in TtkPlugin DownloadService MainActivity; do
+            unzip -p "$APK" 'classes*.dex' | grep -aq "Lid/tontonanku/app/$cls;" || { echo "::error::$cls tidak ada di APK"; exit 1; }
+          done
           "$(dirname "$AAPT2")/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest'
           "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'extractNativeLibs|minSdkVersion|targetSdkVersion|versionName|uses-permission' -A1 | grep -E 'extractNativeLibs|SdkVersion|versionName|name=' || true
 

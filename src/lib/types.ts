@@ -149,6 +149,29 @@ export interface Settings {
   deviceName: string;
   /** Wi-Fi yang boleh dipakai mengunduh. Kosong = semua jaringan boleh. */
   wifiAllowed: string[];
+  /** Jenis bagian YouTube yang dilompati otomatis. Kosong = mati. */
+  skipSegments: SegmentCategory[];
+}
+
+/** Kategori bagian video di SponsorBlock. */
+export type SegmentCategory = "sponsor" | "selfpromo" | "interaction" | "intro" | "outro" | "preview" | "music_offtopic";
+
+export interface Chapter {
+  start: number;
+  title: string;
+}
+
+export interface Segment {
+  start: number;
+  end: number;
+  category: SegmentCategory;
+}
+
+/** Bab dan bagian yang bisa dilompati milik satu video. */
+export interface Marks {
+  chapters: Chapter[];
+  segments: Segment[];
+  checkedAt: number | null;
 }
 
 export interface ToolInfo {

@@ -3,6 +3,7 @@
 
 mod android;
 mod backup;
+mod background;
 mod commands;
 mod db;
 mod downloader;
@@ -10,6 +11,7 @@ mod error;
 mod lan;
 mod library;
 mod manage;
+mod marks;
 mod media;
 mod net;
 mod state;
@@ -68,6 +70,7 @@ pub fn run() {
             wifi::start_monitor(handle);
             tools::start_ytdlp_worker(handle);
             backup::start_worker(handle);
+            background::start(handle);
             {
                 let s = handle.state::<AppState>().settings();
                 lan::apply(handle, s.lan_enabled, &s.device_name);
@@ -115,6 +118,10 @@ pub fn run() {
             commands::install_app_update,
             commands::open_release_page,
             commands::read_clipboard,
+            commands::video_marks,
+            commands::refresh_video_marks,
+            commands::take_shared,
+            commands::ask_notifications,
             commands::storage_location,
             commands::use_safe_storage,
             commands::backup_now,

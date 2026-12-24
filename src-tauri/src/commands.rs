@@ -270,6 +270,7 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, settings: Set
     std::fs::create_dir_all(&dir)?;
     library::allow_dir(&app, &dir);
     s.device_name = crate::lan::clean_device_name(&s.device_name);
+    s.skip_segments.retain(|c| crate::marks::CATEGORIES.contains(&c.as_str()));
     state.db.save_settings(&s)?;
     state.set_settings(s.clone());
     crate::lan::apply(&app, s.lan_enabled, &s.device_name);
@@ -339,6 +340,33 @@ pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
 #[tauri::command]
 pub fn open_release_page(app: AppHandle) -> AppResult<()> {
     crate::updater::open_release_page(&app)
+}
+
+// ---------- Bab dan bagian sponsor ----------
+
+/// Bab dan bagian sponsor yang sudah tersimpan (langsung, juga saat offline).
+#[tauri::command]
+pub async fn video_marks(app: AppHandle, id: String) -> AppResult<crate::marks::Marks> {
+    blocking(move || crate::marks::get(&app, &id)).await
+}
+
+/// Sama, tetapi SponsorBlock diperiksa dulu bila sudah waktunya.
+#[tauri::command]
+pub async fn refresh_video_marks(app: AppHandle, id: String) -> AppResult<crate::marks::Marks> {
+    blocking(move || crate::marks::refresh(&app, &id)).await
+}
+
+// ---------- Android: bagikan dan notifikasi ----------
+
+/// Teks yang dibagikan ke TontonanKu dari aplikasi lain, atau kosong.
+#[tauri::command]
+pub async fn take_shared(app: AppHandle) -> AppResult<String> {
+    if cfg!(target_os = "android") { crate::android::take_shared(&app).await } else { Ok(String::new()) }
+}
+
+#[tauri::command]
+pub async fn ask_notifications(app: AppHandle) -> AppResult<()> {
+    if cfg!(target_os = "android") { crate::android::ask_notifications(&app).await } else { Ok(()) }
 }
 
 // ---------- Clipboard ----------

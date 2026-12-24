@@ -1,6 +1,7 @@
 package id.tontonanku.app
 
 import android.content.Context
+import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +19,9 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     prepareTools()
+    // Dibuka ulang oleh sistem (mis. dari daftar aplikasi): tautan lama jangan diunduh lagi.
+    val reopened = savedInstanceState != null || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+    if (!reopened) keepShared(intent)
     super.onCreate(savedInstanceState)
     // Isi aplikasi tidak tertutup bilah status, bilah navigasi, atau poni layar.
     findViewById<View>(android.R.id.content)?.let { root ->
@@ -37,6 +41,18 @@ class MainActivity : TauriActivity() {
     } catch (e: Exception) {
       Log.w(TAG, "multicast lock gagal", e)
     }
+  }
+
+  /** Aplikasi sudah terbuka saat sesuatu dibagikan ke sini. Halamannya mengambil lewat takeShared. */
+  override fun onNewIntent(intent: Intent) {
+    keepShared(intent)
+    super.onNewIntent(intent)
+  }
+
+  private fun keepShared(intent: Intent?) {
+    if (intent?.action != Intent.ACTION_SEND) return
+    val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+    if (!text.isNullOrEmpty()) sharedText = text.take(4000)
   }
 
   override fun onDestroy() {
@@ -109,5 +125,13 @@ class MainActivity : TauriActivity() {
 
   companion object {
     private const val TAG = "TontonanKu"
+    private var sharedText: String? = null
+
+    @Synchronized
+    fun takeSharedText(): String? {
+      val text = sharedText
+      sharedText = null
+      return text
+    }
   }
 }

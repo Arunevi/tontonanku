@@ -30,11 +30,15 @@ import java.security.MessageDigest
 
 /**
  * Hal-hal yang hanya bisa dilakukan lewat Android sendiri: membaca clipboard, memasang APK
- * pembaruan, izin menyimpan di folder Movies, dan memilih berkas cadangan.
+ * pembaruan, izin menyimpan di folder Movies, memilih berkas cadangan, menerima tautan dari
+ * menu Bagikan, dan notifikasi unduhan.
  * Dipanggil dari Rust (`android.rs`).
  */
 @TauriPlugin(
-  permissions = [Permission(strings = [Manifest.permission.WRITE_EXTERNAL_STORAGE], alias = "storage")]
+  permissions = [
+    Permission(strings = [Manifest.permission.WRITE_EXTERNAL_STORAGE], alias = "storage"),
+    Permission(strings = ["android.permission.POST_NOTIFICATIONS"], alias = "notifications")
+  ]
 )
 class TtkPlugin(private val activity: Activity) : Plugin(activity) {
 
@@ -52,6 +56,49 @@ class TtkPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       invoke.reject(e.message ?: "Clipboard tidak bisa dibaca")
     }
+  }
+
+  // ---------- Bagikan ke TontonanKu ----------
+
+  /** Teks dari menu Bagikan aplikasi lain; hanya diberikan sekali. */
+  @Command
+  fun takeShared(invoke: Invoke) {
+    val out = JSObject()
+    out.put("text", MainActivity.takeSharedText() ?: "")
+    invoke.resolve(out)
+  }
+
+  // ---------- Unduhan di latar ----------
+
+  /** Memperbarui notifikasi unduhan. Layanan latar hidup selama `active`. */
+  @Command
+  fun downloadNotice(invoke: Invoke) {
+    val args = invoke.getArgs()
+    try {
+      if (args.optBoolean("active", false)) {
+        DownloadService.show(activity.applicationContext, args.getString("title"), args.getString("text"), args.optInt("progress", -1))
+      } else {
+        DownloadService.stop(activity.applicationContext)
+      }
+      invoke.resolve()
+    } catch (e: Exception) {
+      // Android 12+ menolak memulai layanan bila aplikasi sedang tidak terlihat.
+      invoke.reject(e.message ?: "Layanan latar tidak bisa dimulai")
+    }
+  }
+
+  @Command
+  fun askNotifications(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || getPermissionState("notifications") == PermissionState.GRANTED) {
+      invoke.resolve()
+    } else {
+      requestPermissionForAlias("notifications", invoke, "notificationsPermission")
+    }
+  }
+
+  @PermissionCallback
+  fun notificationsPermission(invoke: Invoke) {
+    invoke.resolve()
   }
 
   // ---------- Pembaruan aplikasi ----------

@@ -11,6 +11,7 @@ import type {
   FoundBackup,
   RestoreResult,
   MissingInfo,
+  Marks,
   ImportResult,
   InviteNotice,
   LanStatus,
@@ -111,6 +112,16 @@ export interface Backend {
 
   /** Isi teks clipboard, dibaca lewat sistem (tanpa konfirmasi "Paste" dari WebView). */
   readClipboard(): Promise<string>;
+
+  /** Teks yang dibagikan dari aplikasi lain (Android), atau kosong. Hanya diberikan sekali. */
+  takeShared(): Promise<string>;
+  /** Minta izin notifikasi progres unduhan (Android 13+). */
+  askNotifications(): Promise<void>;
+
+  /** Bab dan bagian sponsor yang sudah tersimpan. */
+  videoMarks(id: string): Promise<Marks>;
+  /** Sama, tetapi SponsorBlock diperiksa dulu bila sudah waktunya. */
+  refreshVideoMarks(id: string): Promise<Marks>;
 
   // Penyimpanan aman (Android) dan cadangan
   storageLocation(): Promise<StorageLocation>;
@@ -254,6 +265,10 @@ async function createTauriBackend(): Promise<Backend> {
     onToolsProgress: (cb) => listen<ToolsProgress>("tools://progress", (e) => cb(e.payload)),
 
     readClipboard: () => invoke("read_clipboard"),
+    takeShared: () => invoke("take_shared"),
+    askNotifications: () => invoke("ask_notifications"),
+    videoMarks: (id) => invoke("video_marks", { id }),
+    refreshVideoMarks: (id) => invoke("refresh_video_marks", { id }),
     storageLocation: () => invoke("storage_location"),
     useSafeStorage: (ask) => invoke("use_safe_storage", { ask }),
     onStorageMove: (cb) => listen<MoveProgress>("storage://move", (e) => cb(e.payload)),

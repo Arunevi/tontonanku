@@ -22,6 +22,7 @@ import type {
   StorageLocation,
   MoveProgress,
   FoundBackup,
+  InspectResult,
   RestoreResult,
   Video,
 } from "./types";
@@ -280,6 +281,58 @@ class AppStore {
     await api.onSubscriptionsChanged(() => this.refreshSubscriptionBadge());
     this.refreshSubscriptionBadge();
     await this.initStorage();
+    await this.initShared();
+  }
+
+  // ---------- Bagikan ke TontonanKu (Android) ----------
+
+  /** Playlist yang dibagikan: dibuka di halaman Unduh supaya pengguna memilih isinya. */
+  sharedPlaylist = $state<InspectResult | null>(null);
+
+  private async initShared() {
+    if (!isAndroid) return;
+    const check = () => {
+      if (document.visibilityState === "visible") void this.checkShared();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    await this.checkShared();
+  }
+
+  private async checkShared() {
+    const text = await api.takeShared().catch(() => "");
+    if (!text) return;
+    // Aplikasi lain sering membagikan "Judul video https://…".
+    const url = text.match(/https?:\/\/[^\s<>"]+/)?.[0];
+    if (!url) {
+      this.toast({ tone: "info", title: "Tidak ada tautan di yang dibagikan", message: text.slice(0, 120) }, 6000);
+      return;
+    }
+    await this.downloadShared(url);
+  }
+
+  /** Langsung diunduh dengan kualitas default; playlist ditanyakan dulu. */
+  async downloadShared(url: string) {
+    this.leaveWatch();
+    this.route = "downloads";
+    const loading = this.toast({ tone: "info", title: "Membaca tautan yang dibagikan…", message: url }, 0);
+    try {
+      // Alat pengunduh disiapkan sebentar saat aplikasi baru pertama kali dibuka.
+      for (let i = 0; i < 120 && this.tools && !this.tools.ready && !this.toolsError; i++) await new Promise((r) => setTimeout(r, 500));
+      const info = await api.inspectUrl(url);
+      if (info.entries.length > 1) {
+        this.sharedPlaylist = info;
+        return;
+      }
+      const res = await api.addDownloads(info.entries, this.settings ? [this.settings.defaultQuality] : []);
+      this.afterEnqueue(res);
+      if (res.added.length) this.toast({ tone: "success", title: "Mulai diunduh", message: res.added[0].title });
+      else this.toast({ tone: "info", title: "Sudah ada", message: `${info.entries[0]?.title ?? "Video ini"} sudah di galeri atau sedang diunduh.` });
+    } catch (e) {
+      this.error(e, "Tautan yang dibagikan gagal diunduh");
+    } finally {
+      this.dismiss(loading);
+    }
   }
 
   // ---------- Penyimpanan aman dan cadangan ----------
@@ -703,6 +756,11 @@ class AppStore {
 
   /** Dipanggil setelah menambah unduhan: tanya dulu bila langsung dijeda karena Wi-Fi. */
   afterEnqueue(res: EnqueueResult) {
+    if (isAndroid && res.added.length && localStorage.getItem("ttk.notifAsked") !== "1") {
+      // Sekali saja: izin menampilkan progres unduhan di notifikasi.
+      localStorage.setItem("ttk.notifAsked", "1");
+      api.askNotifications().catch(() => {});
+    }
     if (!res.paused) return;
     const ids = res.added.map((j) => j.id);
     this.wifiPrompt = { ids, ssid: res.network?.ssid ?? null };

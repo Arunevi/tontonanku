@@ -50,6 +50,22 @@ pub async fn install_apk(app: &AppHandle, path: &std::path::Path) -> AppResult<S
     Ok(text(&call(app, "installApk", serde_json::json!({ "path": path })).await?, "state"))
 }
 
+/// Menampilkan, memperbarui, atau menutup notifikasi unduhan (dan layanan latarnya).
+pub async fn download_notice(app: &AppHandle, notice: &crate::background::Notice) -> AppResult<()> {
+    let args = serde_json::to_value(notice).map_err(|e| AppError::Other(e.to_string()))?;
+    call(app, "downloadNotice", args).await.map(|_| ())
+}
+
+/// Meminta izin notifikasi (Android 13+). Unduhan latar tetap jalan walau ditolak.
+pub async fn ask_notifications(app: &AppHandle) -> AppResult<()> {
+    call(app, "askNotifications", serde_json::json!({})).await.map(|_| ())
+}
+
+/// Teks yang dibagikan dari aplikasi lain (mis. YouTube → Bagikan), sekali ambil.
+pub async fn take_shared(app: &AppHandle) -> AppResult<String> {
+    Ok(text(&call(app, "takeShared", serde_json::json!({})).await?, "text"))
+}
+
 /// Izin menulis di folder Movies milik HP.
 #[derive(Debug, Clone)]
 pub struct StorageAccess {
