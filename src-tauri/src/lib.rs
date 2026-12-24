@@ -123,6 +123,8 @@ pub fn run() {
             commands::refresh_video_marks,
             commands::take_shared,
             commands::ask_notifications,
+            commands::player_state,
+            commands::enter_pip,
             commands::storage_location,
             commands::use_safe_storage,
             commands::backup_now,

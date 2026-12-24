@@ -37,7 +37,9 @@
   } from "@lucide/svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fade, fly } from "svelte/transition";
-  import { api, CONVERT_EXTENSIONS } from "../api";
+  import { api, CONVERT_EXTENSIONS, isAndroid } from "../api";
+  import { androidPlayer, listenPlayerActions, videoRect, type PlayerAction } from "../android.svelte";
+  import { DOUBLE_TAP_MS, SEEK_STEP, TapTracker } from "../taps";
   import { formatDuration, qualityLabel, qualityRank, subtitleLabel } from "../format";
   import { store } from "../store.svelte";
   import type { Marks, Quality, Subtitle, SubtitleOption, Video, VideoFile } from "../types";
@@ -68,13 +70,15 @@
   const autoplay = $derived(store.settings?.autoplayNext ?? true);
 
   const mode = $derived(store.player?.mode ?? "watch");
+  /** Android: seluruh aplikasi sedang jadi jendela PiP kecil, jadi hanya videonya yang tampil. */
+  const nativePip = $derived(androidPlayer.pip);
   /** Diperkecil ke menu kiri: kontrol ringkas, keyboard untuk halaman lain. */
-  const docked = $derived(mode === "dock");
+  const docked = $derived(mode === "dock" && !nativePip);
   const compact = $derived(docked);
   /** Di HP pemutar kecil berupa bilah selebar layar di atas navbar bawah. */
   const bar = $derived(docked && store.narrow);
   /** Halaman tonton seperti YouTube. */
-  const watch = $derived(mode === "watch");
+  const watch = $derived(mode === "watch" && !nativePip);
 
   let el = $state<HTMLVideoElement>();
   let paused = $state(true);
@@ -106,7 +110,8 @@
   const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
   let rate = $state(Number(sessionStorage.getItem("ttk.rate")) || 1);
   const rateLabel = (r: number) => (r === 1 ? "Normal" : `${String(r).replace(".", ",")}x`);
-  let flash = $state<{ icon: "play" | "pause" | "fwd" | "back" | "vol"; text?: string } | null>(null);
+  /** `side`: tampil di sisi yang diketuk (HP), bukan di tengah. */
+  let flash = $state<{ icon: "play" | "pause" | "fwd" | "back" | "vol"; text?: string; side?: -1 | 1 } | null>(null);
   /** Video panjang dilanjutkan otomatis; tawarkan "mulai dari awal". */
   let resumeNotice = $state<number | null>(null);
   /** Video pendek (di bawah 10 menit) diputar dari awal; tawarkan "lanjutkan". */
@@ -340,6 +345,37 @@
     if (el && (t === el || el.contains(t))) swallowClick = true;
   }
 
+  // ---------- Ketukan jari (HP) ----------
+
+  const taps = new TapTracker();
+  let tapTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Ketuk dua kali di kanan/kiri = maju/mundur 10 detik, di tengah = layar penuh. Putar/jeda
+   * menunggu sebentar supaya ketukan pertama dari ketuk dua kali tidak ikut menjeda video.
+   * Didengarkan di seluruh area video, karena bilah kontrol menutupi sebagian besar video di HP.
+   */
+  function onSurfaceClick(e: MouseEvent) {
+    if (compact || nativePip || (e as PointerEvent).pointerType !== "touch") return;
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, input, [role='slider'], [role='menu']")) return taps.reset();
+    if (swallowClick || performance.now() - store.menuClosed.at < 500) {
+      swallowClick = false;
+      return;
+    }
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const res = taps.tap((e.clientX - box.left) / box.width, performance.now());
+    clearTimeout(tapTimer);
+    if (res.kind === "seek") {
+      seekBy(res.side * SEEK_STEP);
+      showFlash({ icon: res.side > 0 ? "fwd" : "back", text: `${res.total} dtk`, side: res.side });
+    } else if (res.kind === "center") {
+      toggleFullscreen();
+    } else if (t === el) {
+      tapTimer = setTimeout(toggle, DOUBLE_TAP_MS);
+    }
+  }
+
   /** Menu klik kanan di atas video. */
   function videoContextMenu(e: MouseEvent) {
     if (compact) return;
@@ -529,6 +565,7 @@
   };
 
   const pipSupported = $derived.by(() => {
+    if (isAndroid) return androidPlayer.pipAvailable;
     const v = el as WebkitVideo | undefined;
     return !!v && (document.pictureInPictureEnabled || typeof v.webkitSupportsPresentationMode === "function");
   });
@@ -537,7 +574,9 @@
     const v = el as WebkitVideo | undefined;
     if (!v) return;
     try {
-      if (inPip) {
+      if (isAndroid) {
+        await api.enterPip();
+      } else if (inPip) {
         if (document.pictureInPictureElement) await document.exitPictureInPicture();
         else v.webkitSetPresentationMode?.("inline");
       } else if (v.requestPictureInPicture && document.pictureInPictureEnabled) {
@@ -797,6 +836,84 @@
     }
   }
 
+  // ---------- Android: layar kunci, notifikasi media, putar di latar, dan PiP ----------
+
+  function onPlayerAction(action: PlayerAction, value: number) {
+    switch (action) {
+      case "play":
+        // Hitung mundur ke video berikutnya dihitung sedang memutar, jadi "putar" langsung melanjutkannya.
+        if (countdown != null) playNext();
+        else el?.play().catch(() => {});
+        break;
+      case "pause":
+        cancelCountdown();
+        el?.pause();
+        break;
+      case "next":
+        playNext();
+        break;
+      case "back":
+        seekBy(-SEEK_STEP);
+        break;
+      case "forward":
+        seekBy(SEEK_STEP);
+        break;
+      case "seek":
+        seekTo(value);
+        break;
+      case "stop":
+        // Dijeda dulu: saat layar mati, animasi penutup (yang mengosongkan media) bisa tertunda.
+        el?.pause();
+        close();
+        break;
+    }
+  }
+
+  /** Bertambah saat posisi atau letak video berubah tanpa ada keadaan lain yang ikut berubah. */
+  let androidTick = $state(0);
+  let androidTimer: ReturnType<typeof setTimeout> | undefined;
+
+  $effect(() => {
+    if (!isAndroid) return;
+    // Semua yang dibaca di sini memicu pengiriman ulang; posisi berjalan sendiri di sisi Android.
+    void [androidTick, dockRect, mode, nativePip];
+    const playing = !paused || countdown != null;
+    const state = {
+      active: true,
+      playing,
+      title: video.title,
+      artist: video.channel,
+      artwork: video.remote ? null : video.thumbnailPath,
+      duration: Number.isFinite(duration) ? duration : 0,
+      rate: fastHold ? 2 : rate,
+      hasNext: !!nextVideo && store.party?.role !== "member",
+      autoPip: playing && !audioOnly && androidPlayer.autoPip,
+    };
+    clearTimeout(androidTimer);
+    // Sebentar ditunda: ganti video memicu jeda, muat, lalu putar secara beruntun.
+    androidTimer = setTimeout(() => {
+      const v = el;
+      if (!v) return;
+      api
+        .playerState({
+          ...state,
+          position: v.currentTime || 0,
+          width: v.videoWidth,
+          height: v.videoHeight,
+          rect: nativePip ? null : videoRect(v),
+        })
+        .then((pip) => (androidPlayer.pipAvailable = pip))
+        .catch(() => {});
+    }, 120);
+  });
+
+  function clearAndroidPlayer() {
+    if (!isAndroid) return;
+    api
+      .playerState({ active: false, playing: false, title: "", artist: "", artwork: null, position: 0, duration: 0, rate: 1, hasNext: false, autoPip: false, width: 0, height: 0, rect: null })
+      .catch(() => {});
+  }
+
   $effect(() => {
     const state = paused ? "paused" : "playing";
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = state;
@@ -879,15 +996,28 @@
       current = v.currentTime;
       autoSkip(current);
     });
-    on("seeked", () => (current = v.currentTime));
-    on("loadedmetadata", onLoaded);
+    on("seeked", () => {
+      current = v.currentTime;
+      androidTick++;
+    });
+    on("loadedmetadata", () => {
+      onLoaded();
+      androidTick++;
+    });
     on("progress", () => {
       if (v.buffered.length && duration) buffered = (v.buffered.end(v.buffered.length - 1) / duration) * 100;
     });
     on("ended", onEnded);
     on("error", onMediaError);
-    const click = () => {
+    const byTouch = (e: MouseEvent) => (e as PointerEvent).pointerType === "touch";
+    let touchedAt = -Infinity;
+    const click = (e: MouseEvent) => {
       if (compact) return store.expandPlayer();
+      // Ketukan jari diurus onSurfaceClick.
+      if (byTouch(e)) {
+        touchedAt = performance.now();
+        return;
+      }
       // Klik ini hanya menutup menu (menu kontrol atau menu klik kanan): jangan putar/jeda.
       if (swallowClick || performance.now() - store.menuClosed.at < 500) {
         swallowClick = false;
@@ -895,7 +1025,7 @@
       }
       toggle();
     };
-    const dbl = () => !compact && toggleFullscreen();
+    const dbl = () => !compact && performance.now() - touchedAt > 1000 && toggleFullscreen();
     v.addEventListener("click", click);
     v.addEventListener("dblclick", dbl);
     offVideo.push(() => v.removeEventListener("click", click), () => v.removeEventListener("dblclick", dbl));
@@ -1006,6 +1136,8 @@
     untrack(() => store.leaveWatch());
   });
 
+  let stopListening: (() => void) | undefined;
+
   onMount(() => {
     // Yang tersimpan dulu (juga saat offline), lalu diperbarui bila sudah waktunya.
     if (!video.remote) {
@@ -1023,6 +1155,7 @@
     poke();
     api.isFullscreen().then((f) => (fullscreen = f)).catch(() => {});
     setupMediaSession();
+    stopListening = listenPlayerActions(onPlayerAction);
     if (queue.length <= 1) {
       api
         .listVideos({ sort: "newest" })
@@ -1043,6 +1176,10 @@
     clearInterval(countdownTimer);
     clearTimeout(hideTimer);
     clearTimeout(spaceTimer);
+    clearTimeout(tapTimer);
+    clearTimeout(androidTimer);
+    stopListening?.();
+    if (!store.player) clearAndroidPlayer();
     // Video berikutnya sudah mengambil alih elemen bersama: jangan sentuh medianya.
     if (!ownsVideo(me)) return;
     savePosition();
@@ -1062,16 +1199,17 @@
   const progress = $derived(duration ? (current / duration) * 100 : 0);
 </script>
 
-<svelte:window {onkeydown} {onkeyup} onblur={endFastHold} onpointerdowncapture={onWindowPointerDown} />
+<svelte:window {onkeydown} {onkeyup} onblur={endFastHold} onpointerdowncapture={onWindowPointerDown} onresize={() => androidTick++} />
 
 <div
   class={watch
     ? `fixed inset-y-0 right-0 z-30 overflow-y-auto bg-bg text-fg ${store.narrow ? "" : "left-60"}`
     : docked
         ? `fixed z-40 overflow-hidden rounded-xl bg-black text-white shadow-xl ring-1 ring-white/10 ${bar ? "flex flex-wrap items-center" : ""}`
-        : "fixed inset-0 z-50 bg-black text-white"}
+        : `fixed inset-0 bg-black text-white ${nativePip ? "z-[200]" : "z-50"}`}
   style={docked ? (dockRect ? `left:${dockRect.left}px;top:${dockRect.top}px;width:${dockRect.width}px` : "visibility:hidden") : undefined}
   bind:clientHeight={wrapperHeight}
+  onscroll={() => androidTick++}
   transition:fade={{ duration: 220 }}
   role="application"
   aria-label="Pemutar video"
@@ -1099,6 +1237,8 @@
               ? "relative w-[100px] shrink-0"
               : "relative"
             : `absolute inset-0 ${controlsVisible ? "" : "cursor-none"}`}
+        style="touch-action: manipulation"
+        onclick={onSurfaceClick}
         onmousemove={() => !compact && poke()}
         oncontextmenu={videoContextMenu}
         bind:clientHeight={surfaceHeight}
@@ -1150,7 +1290,7 @@
     {/if}
   </div>
 
-        {#if !compact}
+        {#if !compact && !(nativePip && !audioOnly)}
     {#if audioOnly}
       <div class="pointer-events-none absolute inset-0 grid place-items-center">
         <div class="flex size-full flex-col items-center justify-center">
@@ -1198,7 +1338,10 @@
     {/if}
 
     {#if flash}
-      <div class="pointer-events-none absolute inset-0 grid place-items-center" transition:fade={{ duration: 150 }}>
+      <div
+        class="pointer-events-none absolute inset-y-0 grid place-items-center {flash.side === 1 ? 'right-0 w-2/5' : flash.side === -1 ? 'left-0 w-2/5' : 'inset-x-0'}"
+        transition:fade={{ duration: 150 }}
+      >
         <div class="flex flex-col items-center gap-1 rounded-full bg-black/50 p-5 backdrop-blur">
           {#if flash.icon === "play"}<Play class="size-9 fill-current" />
           {:else if flash.icon === "pause"}<Pause class="size-9 fill-current" />
@@ -1471,6 +1614,14 @@
                 <button class="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={() => ((menu = null), togglePip())}>
                   <PictureInPicture2 class="size-4 text-white/70" /> Picture in Picture
                 </button>
+              {/if}
+              {#if isAndroid && pipSupported && !audioOnly}
+                {@render switchRow(
+                  "PiP saat keluar aplikasi",
+                  "Bila mati, suaranya saja yang tetap jalan",
+                  androidPlayer.autoPip,
+                  () => androidPlayer.setAutoPip(!androidPlayer.autoPip),
+                )}
               {/if}
               {#if mode === "full" && !showMinBtn}
                 <button class="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={minimize}>

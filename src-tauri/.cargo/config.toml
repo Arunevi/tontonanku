@@ -1,0 +1,38 @@
+# Tambahan untuk kelas WebView Android yang dibuat wry saat build (RustWebView.kt).
+#
+# Begitu layar terkunci atau aplikasi ditinggalkan, activity menjeda WebView dan jendelanya
+# dianggap tersembunyi, lalu Chromium menghentikan videonya. Selama PlaybackService hidup,
+# WebView ditahan tetap "terlihat"; setelahnya keadaan yang sebenarnya diterapkan kembali.
+[env]
+WRY_RUSTWEBVIEW_CLASS_EXTENSION = """
+    private var heldAwake = false
+    private var activityPaused = false
+    private var windowState = android.view.View.VISIBLE
+
+    fun holdAwake(on: Boolean) {
+        if (heldAwake == on) return
+        heldAwake = on
+        if (on) {
+            if (windowState != android.view.View.VISIBLE) super.onWindowVisibilityChanged(android.view.View.VISIBLE)
+            if (activityPaused) super.onResume()
+        } else {
+            if (windowState != android.view.View.VISIBLE) super.onWindowVisibilityChanged(windowState)
+            if (activityPaused) super.onPause()
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        windowState = visibility
+        super.onWindowVisibilityChanged(if (heldAwake) android.view.View.VISIBLE else visibility)
+    }
+
+    override fun onPause() {
+        activityPaused = true
+        if (!heldAwake) super.onPause()
+    }
+
+    override fun onResume() {
+        activityPaused = false
+        super.onResume()
+    }
+"""

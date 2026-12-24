@@ -20,6 +20,7 @@ import type {
   PartyControl,
   PartyState,
   Peer,
+  PlayerState,
   StorageOverview,
   Subscription,
   SubscriptionItem,
@@ -117,6 +118,10 @@ export interface Backend {
   takeShared(): Promise<string>;
   /** Minta izin notifikasi progres unduhan (Android 13+). */
   askNotifications(): Promise<void>;
+  /** Keadaan pemutar untuk layar kunci, notifikasi media, dan PiP Android. `true` bila HP punya PiP. */
+  playerState(state: PlayerState): Promise<boolean>;
+  /** Mengecilkan aplikasi menjadi jendela PiP (Android). */
+  enterPip(): Promise<void>;
 
   /** Bab dan bagian sponsor yang sudah tersimpan. */
   videoMarks(id: string): Promise<Marks>;
@@ -274,6 +279,8 @@ async function createTauriBackend(): Promise<Backend> {
     readClipboard: () => invoke("read_clipboard"),
     takeShared: () => invoke("take_shared"),
     askNotifications: () => invoke("ask_notifications"),
+    playerState: (state) => invoke("player_state", { state }),
+    enterPip: () => invoke("enter_pip"),
     videoMarks: (id) => invoke("video_marks", { id }),
     refreshVideoMarks: (id) => invoke("refresh_video_marks", { id }),
     storageLocation: () => invoke("storage_location"),

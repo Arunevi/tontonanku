@@ -517,3 +517,22 @@ export interface MissingInfo {
   total: number;
   downloadable: number;
 }
+
+/** Yang sedang diputar, diteruskan ke Android (layar kunci, notifikasi, PiP). Waktu dalam detik. */
+export interface PlayerState {
+  /** `false` = pemutar ditutup. */
+  active: boolean;
+  playing: boolean;
+  title: string;
+  artist: string;
+  artwork: string | null;
+  position: number;
+  duration: number;
+  rate: number;
+  hasNext: boolean;
+  autoPip: boolean;
+  width: number;
+  height: number;
+  /** Letak video di layar: kiri, atas, kanan, bawah (piksel perangkat). */
+  rect: [number, number, number, number] | null;
+}

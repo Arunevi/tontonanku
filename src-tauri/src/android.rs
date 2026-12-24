@@ -4,9 +4,32 @@
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use serde::{Deserialize, Serialize};
 use tauri::{plugin::TauriPlugin, AppHandle, Wry};
 
 use crate::error::{AppError, AppResult};
+
+/// Yang sedang diputar halaman web, diteruskan ke `PlaybackService.kt`. Waktu dalam detik.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerState {
+    /// `false` = pemutar ditutup.
+    pub active: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub artwork: Option<String>,
+    pub position: f64,
+    pub duration: f64,
+    pub rate: f64,
+    pub has_next: bool,
+    /// Masuk PiP sendiri saat aplikasi ditinggalkan.
+    pub auto_pip: bool,
+    pub width: u32,
+    pub height: u32,
+    /// Letak video di layar: kiri, atas, kanan, bawah (piksel perangkat).
+    pub rect: Option<[i32; 4]>,
+}
 
 #[cfg(target_os = "android")]
 struct Handle(tauri::plugin::PluginHandle<Wry>);
@@ -59,6 +82,17 @@ pub async fn download_notice(app: &AppHandle, notice: &crate::background::Notice
 /// Meminta izin notifikasi (Android 13+). Unduhan latar tetap jalan walau ditolak.
 pub async fn ask_notifications(app: &AppHandle) -> AppResult<()> {
     call(app, "askNotifications", serde_json::json!({})).await.map(|_| ())
+}
+
+/// Keadaan pemutar untuk layar kunci, notifikasi media, dan PiP. `true` bila HP ini punya PiP.
+pub async fn player_state(app: &AppHandle, state: &PlayerState) -> AppResult<bool> {
+    let args = serde_json::to_value(state).map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(call(app, "playerState", args).await?["pip"].as_bool().unwrap_or(false))
+}
+
+/// Mengecilkan aplikasi menjadi jendela Picture in Picture.
+pub async fn enter_pip(app: &AppHandle) -> AppResult<()> {
+    call(app, "enterPip", serde_json::json!({})).await.map(|_| ())
 }
 
 /// Izin jaringan lokal (Android 17+): tanpa izin ini semua lalu lintas ke perangkat lain di
