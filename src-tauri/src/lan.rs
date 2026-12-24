@@ -1,7 +1,10 @@
 //! Fitur jaringan lokal: menemukan perangkat lain yang menjalankan TontonanKu,
 //! mengirim video ke perangkat itu, dan nonton bareng secara tersinkron.
 //!
-//! - Penemuan: siaran UDP (broadcast) kecil tiap 3 detik di port `DISCOVERY_PORT`.
+//! - Penemuan: siaran UDP (broadcast) kecil tiap 3 detik di port `DISCOVERY_PORT`, ditambah
+//!   sapaan langsung ke perangkat yang pernah terlihat. Saat pengguna membuka daftar
+//!   perangkat, seluruh alamat di jaringan juga disapa satu per satu (`search`), karena
+//!   sebagian router tidak meneruskan siaran.
 //! - Server HTTP kecil (tiny_http) di port `HTTP_PORT` untuk tawaran kiriman,
 //!   berkas video (dengan dukungan Range agar bisa diputar langsung), dan nonton bareng.
 //! - Berkas hanya bisa diambil dengan token acak yang dibuat saat video dibagikan
@@ -23,6 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::db::{now_ms, Subtitle, Video, VideoFile};
 use crate::error::{AppError, AppResult};
 use crate::library;
+use crate::netif::{self, Net, Reach};
 use crate::state::AppState;
 
 pub const HTTP_PORT: u16 = 47390;
@@ -38,7 +42,13 @@ const PEER_TTL: Duration = Duration::from_secs(12);
 const MEMBER_TTL: Duration = Duration::from_secs(6);
 const SHARE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Jeda paling singkat antara dua sapaan ke seluruh jaringan.
+const SWEEP_GAP: Duration = Duration::from_secs(6);
+/// Perangkat yang alamat terakhirnya diingat.
+const MAX_KNOWN: usize = 8;
+
 pub const EVENT_PEERS: &str = "lan://peers";
+pub const EVENT_STATUS: &str = "lan://status";
 pub const EVENT_OFFER: &str = "lan://offer";
 pub const EVENT_TRANSFER: &str = "lan://transfer";
 pub const EVENT_INVITE: &str = "lan://party-invite";
@@ -292,9 +302,37 @@ struct ShareToken {
     created: Instant,
 }
 
+/// Alamat terakhir perangkat yang pernah terlihat; disapa langsung setelah aplikasi dibuka lagi.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct Known {
+    id: String,
+    ip: IpAddr,
+}
+
+/// Menaruh perangkat ini paling depan. `false` bila tidak ada yang berubah.
+fn remember(known: &mut Vec<Known>, id: &str, ip: IpAddr) -> bool {
+    if known.iter().any(|k| k.id == id && k.ip == ip) {
+        return false;
+    }
+    // Satu alamat hanya milik satu perangkat (pasang ulang membuat id baru).
+    known.retain(|k| k.id != id && k.ip != ip);
+    known.insert(0, Known { id: id.into(), ip });
+    known.truncate(MAX_KNOWN);
+    true
+}
+
 #[derive(Default)]
 struct Inner {
+    /// Pengguna menyalakan fitur ini (bisa belum berjalan bila port sedang dipakai).
+    wanted: bool,
     running: bool,
+    /// Alasan fitur belum bisa dimulai.
+    error: Option<String>,
+    /// Hasil pengumuman terakhir; `None` sebelum pengumuman pertama.
+    reach: Option<Reach>,
+    /// Pengguna sedang mencari: sapa seluruh jaringan di putaran berikutnya.
+    sweep: bool,
+    known: Vec<Known>,
     stop: Option<Arc<AtomicBool>>,
     device_id: String,
     name: String,
@@ -371,13 +409,20 @@ pub fn apply(app: &AppHandle, enabled: bool, name: &str) {
     let mut inner = lan();
     inner.device_id = device_id;
     inner.name = clean_device_name(name);
+    inner.wanted = enabled;
     if enabled == inner.running {
+        inner.error = None;
         return;
     }
     if enabled {
-        match start(&mut inner) {
-            Ok(()) => inner.running = true,
-            Err(e) => log::warn!("jaringan lokal gagal dimulai: {e}"),
+        if inner.known.is_empty() {
+            inner.known = load_known(app);
+        }
+        let ok = try_start(&mut inner);
+        drop(inner);
+        emit_status();
+        if !ok {
+            keep_trying();
         }
     } else {
         if let Some(stop) = inner.stop.take() {
@@ -393,8 +438,59 @@ pub fn apply(app: &AppHandle, enabled: bool, name: &str) {
         inner.joined = None;
         inner.offers.clear();
         inner.invites.clear();
+        inner.reach = None;
+        inner.sweep = false;
         drop(inner);
         emit(EVENT_PEERS, Vec::<Peer>::new());
+        emit_status();
+    }
+}
+
+fn try_start(inner: &mut Inner) -> bool {
+    match start(inner) {
+        Ok(()) => {
+            inner.running = true;
+            inner.error = None;
+            inner.reach = None;
+            true
+        }
+        Err(e) => {
+            log::warn!("jaringan lokal gagal dimulai: {e}");
+            inner.error = Some(e.to_string());
+            false
+        }
+    }
+}
+
+/// Port bisa masih dipegang sebentar, mis. oleh aplikasi versi lama yang belum benar-benar
+/// tertutup. Dicoba terus sampai berhasil atau fiturnya dimatikan.
+fn keep_trying() {
+    static TRYING: AtomicBool = AtomicBool::new(false);
+    if TRYING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let mut inner = lan();
+            if !inner.wanted || inner.running || try_start(&mut inner) {
+                // Dilepas selagi `inner` masih dikunci, supaya `apply` berikutnya bisa memulai lagi.
+                TRYING.store(false, Ordering::SeqCst);
+                break;
+            }
+        }
+        emit_status();
+    });
+}
+
+fn load_known(app: &AppHandle) -> Vec<Known> {
+    let text = st(app).db.get_setting("lan_known").ok().flatten().unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_known(known: &[Known]) {
+    if let (Some(app), Ok(text)) = (APP.get(), serde_json::to_string(known)) {
+        let _ = st(app).db.set_setting("lan_known", &text);
     }
 }
 
@@ -409,12 +505,12 @@ fn device_id(app: &AppHandle) -> String {
 }
 
 fn start(inner: &mut Inner) -> AppResult<()> {
+    let udp = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT))
+        .map_err(|e| AppError::Other(format!("Port {DISCOVERY_PORT} sedang dipakai aplikasi lain ({e}).")))?;
     let server = tiny_http::Server::http(("0.0.0.0", HTTP_PORT))
         .or_else(|_| tiny_http::Server::http(("0.0.0.0", 0)))
         .map_err(|e| AppError::Other(format!("Server jaringan tidak bisa dimulai: {e}")))?;
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(HTTP_PORT);
-    let udp = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT))
-        .map_err(|e| AppError::Other(format!("Port penemuan perangkat sedang dipakai: {e}")))?;
     udp.set_broadcast(true)?;
     udp.set_read_timeout(Some(Duration::from_millis(1000)))?;
     inner.port = port;
@@ -446,29 +542,28 @@ fn announce_packet(inner: &Inner, bye: bool) -> Vec<u8> {
 fn broadcast(packet: &[u8]) {
     if let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) {
         let _ = sock.set_broadcast(true);
-        for target in broadcast_targets() {
-            let _ = sock.send_to(packet, (target, DISCOVERY_PORT));
-        }
+        let nets = netif::local();
+        let direct = direct_targets(&lan(), &nets);
+        netif::announce(&sock, packet, DISCOVERY_PORT, &nets, &direct);
     }
 }
 
-/// Alamat siaran: 255.255.255.255, ditambah alamat siaran subnet dari jaringan utama
-/// (x.y.z.255). Di Windows dengan beberapa adaptor (mis. VPN atau mesin virtual),
-/// siaran 255.255.255.255 bisa keluar lewat adaptor yang salah.
-fn broadcast_targets() -> Vec<std::net::Ipv4Addr> {
-    let mut out = vec![std::net::Ipv4Addr::BROADCAST];
-    // Tidak ada paket yang dikirim: connect() pada UDP hanya memilih rute.
-    let local = UdpSocket::bind(("0.0.0.0", 0))
-        .and_then(|s| s.connect(("192.0.2.1", 9)).map(|_| s))
-        .and_then(|s| s.local_addr())
-        .ok();
-    if let Some(SocketAddr::V4(a)) = local {
-        let [x, y, z, _] = a.ip().octets();
-        if !a.ip().is_loopback() && !a.ip().is_unspecified() {
-            out.push(std::net::Ipv4Addr::new(x, y, z, 255));
-        }
-    }
+/// Alamat yang disapa langsung: perangkat yang sedang terlihat, dan yang pernah terlihat
+/// selama alamatnya masih di jaringan yang sama.
+fn direct_targets(inner: &Inner, nets: &[Net]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = inner.peers.values().filter_map(|p| p.ip.parse().ok()).collect();
+    out.extend(inner.known.iter().map(|k| k.ip).filter(|ip| nets.iter().any(|n| n.contains(*ip))));
+    out.sort();
+    out.dedup();
     out
+}
+
+/// Pengguna membuka daftar perangkat atau menekan "Cari lagi".
+pub fn search() {
+    let mut inner = lan();
+    if inner.running {
+        inner.sweep = true;
+    }
 }
 
 fn peers_list(inner: &Inner) -> Vec<Peer> {
@@ -478,17 +573,34 @@ fn peers_list(inner: &Inner) -> Vec<Peer> {
 }
 
 fn discovery(udp: UdpSocket, stop: Arc<AtomicBool>) {
-    let mut last_sent = Instant::now() - Duration::from_secs(10);
+    let mut last_sent: Option<Instant> = None;
+    let mut last_sweep: Option<Instant> = None;
     let mut buf = [0u8; 2048];
     while !stop.load(Ordering::SeqCst) {
-        if last_sent.elapsed() >= Duration::from_secs(3) {
-            let packet = announce_packet(&lan(), false);
-            for target in broadcast_targets() {
-                let _ = udp.send_to(&packet, (target, DISCOVERY_PORT));
+        let due = |last: Option<Instant>, gap: Duration| last.map(|t| t.elapsed() >= gap).unwrap_or(true);
+        if due(last_sent, Duration::from_secs(3)) {
+            let nets = netif::local();
+            let (packet, direct) = {
+                let inner = lan();
+                (announce_packet(&inner, false), direct_targets(&inner, &nets))
+            };
+            let reach = netif::announce(&udp, &packet, DISCOVERY_PORT, &nets, &direct);
+            last_sent = Some(Instant::now());
+            let news = lan().reach.replace(reach) != Some(reach);
+            if news {
+                if reach != Reach::Ok {
+                    log::warn!("pengumuman jaringan lokal: {reach:?}");
+                }
+                emit_status();
             }
-            last_sent = Instant::now();
+        }
+        if due(last_sweep, SWEEP_GAP) && std::mem::take(&mut lan().sweep) {
+            let packet = announce_packet(&lan(), false);
+            netif::sweep(&udp, &packet, DISCOVERY_PORT, &netif::local());
+            last_sweep = Some(Instant::now());
         }
         let mut changed = false;
+        let mut known = None;
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
             if let Ok(a) = serde_json::from_slice::<Announce>(&buf[..n]) {
                 let mut inner = lan();
@@ -512,6 +624,9 @@ fn discovery(udp: UdpSocket, stop: Arc<AtomicBool>) {
                             .map(|p| p.name != peer.name || p.ip != peer.ip || p.port != peer.port || p.share_version != peer.share_version)
                             .unwrap_or(true);
                         inner.peers.insert(a.id.clone(), peer);
+                        if remember(&mut inner.known, &a.id, from.ip()) {
+                            known = Some(inner.known.clone());
+                        }
                         if is_new {
                             // Balas langsung supaya perangkat baru segera melihat kita.
                             let packet = announce_packet(&inner, false);
@@ -520,6 +635,9 @@ fn discovery(udp: UdpSocket, stop: Arc<AtomicBool>) {
                     }
                 }
             }
+        }
+        if let Some(known) = known {
+            save_known(&known);
         }
         let mut inner = lan();
         let before = inner.peers.len();
@@ -566,6 +684,22 @@ fn unreachable(e: impl std::fmt::Display) -> AppError {
     ))
 }
 
+/// Gagal tersambung: bila sistem yang menahan (bukan perangkatnya yang diam), sebutkan izinnya.
+fn connect_error(e: std::io::Error) -> AppError {
+    if !netif::is_blocked(&e) {
+        return unreachable(e);
+    }
+    AppError::Other(if cfg!(target_os = "macos") {
+        format!(
+            "Perangkat itu tidak terjangkau dari Mac ini ({e}). Pastikan TontonanKu terbuka di sana. Bila sudah, matikan lalu nyalakan TontonanKu di Pengaturan Sistem > Privasi & Keamanan > Jaringan Lokal."
+        )
+    } else if cfg!(target_os = "android") {
+        format!("Android menahan sambungan ke perangkat itu ({e}). Izinkan \"Perangkat di sekitar\" untuk TontonanKu di Pengaturan HP.")
+    } else {
+        format!("Sistem menahan sambungan ke perangkat itu ({e}). Izinkan TontonanKu di firewall.")
+    })
+}
+
 /// Membaca status dan header respons; sisanya dibiarkan di `stream`.
 fn read_head(stream: &mut TcpStream) -> AppResult<(u16, HashMap<String, String>, Vec<u8>)> {
     let mut buf = Vec::new();
@@ -599,7 +733,7 @@ fn read_head(stream: &mut TcpStream) -> AppResult<(u16, HashMap<String, String>,
 }
 
 fn send_request(addr: SocketAddr, method: &str, path: &str, body: Option<&[u8]>, timeout: Duration) -> AppResult<TcpStream> {
-    let mut stream = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(5))).map_err(unreachable)?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(5))).map_err(connect_error)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let body = body.unwrap_or(&[]);
@@ -1550,14 +1684,52 @@ pub fn leave() {
 #[serde(rename_all = "camelCase")]
 pub struct LanStatus {
     pub running: bool,
+    /// "off" | "failed" (belum bisa dimulai, dicoba terus) | "blocked" (sistem menahan izin
+    /// jaringan lokal) | "offline" (tidak ada jaringan lokal) | "ready"
+    pub state: &'static str,
+    /// Penjelasan untuk "failed".
+    pub error: Option<String>,
+    pub os: &'static str,
     pub device_name: String,
     pub port: u16,
     pub peers: Vec<Peer>,
 }
 
+fn state_of(wanted: bool, running: bool, reach: Option<Reach>) -> &'static str {
+    match (wanted, running, reach) {
+        (false, ..) => "off",
+        (true, false, _) => "failed",
+        (true, true, Some(Reach::Blocked)) => "blocked",
+        (true, true, Some(Reach::NoNetwork)) => "offline",
+        (true, true, _) => "ready",
+    }
+}
+
 pub fn status() -> LanStatus {
     let inner = lan();
-    LanStatus { running: inner.running, device_name: inner.name.clone(), port: inner.port, peers: peers_list(&inner) }
+    LanStatus {
+        running: inner.running,
+        state: state_of(inner.wanted, inner.running, inner.reach),
+        error: inner.error.clone(),
+        os: os_name(),
+        device_name: inner.name.clone(),
+        port: inner.port,
+        peers: peers_list(&inner),
+    }
+}
+
+fn emit_status() {
+    emit(EVENT_STATUS, status());
+}
+
+/// Membuka tempat izin jaringan lokal di pengaturan sistem (macOS; Android lewat `android.rs`).
+pub fn open_system_settings() -> AppResult<()> {
+    if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
+            .spawn()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1572,6 +1744,38 @@ mod tests {
         assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
         assert_eq!(parse_range("bytes=200-", 100), None);
         assert_eq!(parse_range("items=0-1", 100), None);
+    }
+
+    #[test]
+    fn remembers_last_address_of_each_device() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut known = vec![];
+        assert!(remember(&mut known, "hp", ip("192.168.1.5")));
+        assert!(!remember(&mut known, "hp", ip("192.168.1.5")));
+        assert!(remember(&mut known, "hp", ip("192.168.1.9")));
+        assert_eq!(known, vec![Known { id: "hp".into(), ip: ip("192.168.1.9") }]);
+        // Pasang ulang: id baru di alamat yang sama menggantikan yang lama.
+        assert!(remember(&mut known, "hp-baru", ip("192.168.1.9")));
+        assert_eq!(known.len(), 1);
+        for n in 10..30 {
+            remember(&mut known, &format!("d{n}"), ip(&format!("192.168.1.{n}")));
+        }
+        assert_eq!((known.len(), known[0].id.as_str()), (MAX_KNOWN, "d29"));
+        // Hanya disapa selama masih di jaringan yang sama.
+        let inner = Inner { known, ..Default::default() };
+        let net = |a: [u8; 4]| Net { ip: a.into(), mask: [255, 255, 255, 0].into() };
+        assert_eq!(direct_targets(&inner, &[net([192, 168, 1, 2])]).len(), MAX_KNOWN);
+        assert!(direct_targets(&inner, &[net([10, 0, 0, 2])]).is_empty());
+    }
+
+    #[test]
+    fn describes_state() {
+        assert_eq!(state_of(false, false, None), "off");
+        assert_eq!(state_of(true, false, None), "failed");
+        assert_eq!(state_of(true, true, None), "ready");
+        assert_eq!(state_of(true, true, Some(Reach::Ok)), "ready");
+        assert_eq!(state_of(true, true, Some(Reach::Blocked)), "blocked");
+        assert_eq!(state_of(true, true, Some(Reach::NoNetwork)), "offline");
     }
 
     #[test]

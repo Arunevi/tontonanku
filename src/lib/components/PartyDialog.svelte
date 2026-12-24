@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { Laptop, LoaderCircle, Monitor, Users, Wifi } from "@lucide/svelte";
+  import { Laptop, LoaderCircle, Monitor, Users } from "@lucide/svelte";
   import { store } from "../store.svelte";
   import Modal from "./Modal.svelte";
+  import PeerSearch from "./PeerSearch.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
   let picked = $state<string[]>([]);
@@ -16,12 +17,6 @@
     await store.startParty(picked);
     busy = false;
     picked = [];
-  }
-
-  function openSettings() {
-    onclose();
-    store.leaveWatch();
-    store.route = "settings";
   }
 </script>
 
@@ -47,16 +42,8 @@
       <p class="text-sm text-muted">Undang perangkat lain di jaringan yang sama. Video ini akan diputar serempak di sana; bila mereka belum punya videonya, diputar langsung dari perangkat ini.</p>
     {/if}
 
-    {#if !store.lanRunning}
-      <div class="mt-4 rounded-xl bg-sunken p-4 text-sm">
-        <p>Fitur jaringan lokal masih mati.</p>
-        <button class="btn-soft mt-3 h-9" onclick={openSettings}><Wifi class="size-4" /> Nyalakan di Pengaturan</button>
-      </div>
-    {:else if store.peers.length === 0}
-      <div class="mt-4 flex items-start gap-3 rounded-xl bg-sunken p-4 text-sm text-muted">
-        <LoaderCircle class="mt-0.5 size-4 shrink-0 animate-spin" />
-        <p>Mencari perangkat… Buka TontonanKu di perangkat lain di jaringan yang sama dan nyalakan "Berbagi di jaringan lokal" di sana.</p>
-      </div>
+    {#if store.peers.length === 0}
+      <div class="mt-4 rounded-xl bg-sunken p-4"><PeerSearch /></div>
     {:else}
       <div class="mt-4 flex flex-col gap-2">
         {#each store.peers as p (p.id)}

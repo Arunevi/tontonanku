@@ -396,6 +396,13 @@ export interface ShareResult {
 
 export interface LanStatus {
   running: boolean;
+  /**
+   * "failed": belum bisa dimulai (dicoba terus); "blocked": sistem menahan izin jaringan
+   * lokal; "offline": tidak tersambung ke jaringan lokal.
+   */
+  state: "off" | "failed" | "blocked" | "offline" | "ready";
+  error: string | null;
+  os: string;
   deviceName: string;
   port: number;
   peers: Peer[];

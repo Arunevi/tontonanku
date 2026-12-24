@@ -206,6 +206,8 @@ jobs:
             unzip -p "$APK" 'classes*.dex' | grep -aq "Lid/tontonanku/app/$cls;" || { echo "::error::$cls tidak ada di APK"; exit 1; }
           done
           "$(dirname "$AAPT2")/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest'
+          # Android 17+ menahan jaringan lokal bila izin ini tidak ada di APK.
+          "$AAPT2" dump permissions "$APK" | grep -q 'android.permission.ACCESS_LOCAL_NETWORK' || { echo "::error::Izin ACCESS_LOCAL_NETWORK tidak ada di APK"; exit 1; }
           "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'extractNativeLibs|minSdkVersion|targetSdkVersion|versionName|uses-permission' -A1 | grep -E 'extractNativeLibs|SdkVersion|versionName|name=' || true
 
       - name: Unggah hasil build

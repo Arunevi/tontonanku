@@ -6,6 +6,7 @@
   import { store } from "../store.svelte";
   import { segmentLabels } from "../marks";
   import type { MissingInfo, Quality, SegmentCategory, ToolInfo, WifiInfo } from "../types";
+  import PeerSearch from "../components/PeerSearch.svelte";
   import Segmented from "../components/Segmented.svelte";
   import ToolsSetup from "../components/ToolsSetup.svelte";
 
@@ -65,14 +66,6 @@
   $effect(() => {
     if (store.tools?.ready && !store.tools.installing) api.toolInfo().then((t) => (tools = t)).catch(() => {});
   });
-
-  async function setLan(on: boolean) {
-    await store.saveSettings({ lanEnabled: on });
-    await store.refreshLan();
-    if (on && !store.lanRunning) {
-      store.toast({ tone: "error", title: "Jaringan lokal gagal dinyalakan", message: "Port 47390/47391 mungkin dipakai aplikasi lain. Tutup aplikasi itu lalu coba lagi." }, 9000);
-    }
-  }
 
   function saveName(name: string) {
     const n = name.trim();
@@ -293,10 +286,10 @@
     <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-5 md:px-6">
       {@render row("Berbagi di jaringan lokal", "Nonton bareng dan kirim video ke perangkat lain yang memakai TontonanKu di Wi-Fi atau jaringan yang sama.")}
       <div class="flex gap-2">
-        <button class={s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => setLan(true)} disabled={!isTauri}>
+        <button class={s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => store.setLan(true)} disabled={!isTauri}>
           <Wifi class="size-4" /> Nyala
         </button>
-        <button class={!s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => setLan(false)}>
+        <button class={!s.lanEnabled ? "chip-active h-9 px-4" : "chip h-9 px-4"} onclick={() => store.setLan(false)}>
           <WifiOff class="size-4" /> Mati
         </button>
       </div>
@@ -319,12 +312,12 @@
             {/each}
           </div>
         {:else}
-          <p class="mt-2 flex items-center gap-2 text-[13px] text-muted"><LoaderCircle class="size-4 animate-spin" /> Mencari perangkat lain…</p>
+          <div class="mt-2"><PeerSearch /></div>
         {/if}
         <p class="mt-4 text-xs leading-relaxed text-muted">
           Saat pertama dinyalakan, Windows bisa menanyakan izin firewall: pilih Izinkan untuk jaringan pribadi. Di Mac, izinkan TontonanKu
-          mencari perangkat di jaringan lokal bila diminta, dan bila firewall Mac menyala, izinkan koneksi masuk. Video hanya bisa diambil
-          perangkat lain lewat kiriman yang kamu buat atau nonton bareng yang kamu mulai.
+          mencari perangkat di jaringan lokal bila diminta, dan bila firewall Mac menyala, izinkan koneksi masuk. Di Android 17 ke atas, izinkan
+          akses ke perangkat di sekitar. Video hanya bisa diambil perangkat lain lewat kiriman yang kamu buat atau nonton bareng yang kamu mulai.
         </p>
       </div>
     {/if}
