@@ -19,7 +19,7 @@
   const wifiSummary = $derived.by(() => {
     const list = s.wifiAllowed ?? [];
     if (!list.length) return "Semua jaringan boleh";
-    return list.slice(0, 2).join(", ") + (list.length > 2 ? ` dan ${list.length - 2} lainnya` : "");
+    return list.length === 1 ? list[0] : `${list.length} Wi-Fi dipilih`;
   });
   let updating = $state(false);
   let updateMessage = $state<{ ok: boolean; text: string } | null>(null);
