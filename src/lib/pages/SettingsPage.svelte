@@ -326,7 +326,7 @@
         "Cadangkan dan pulihkan",
         "Koleksi, favorit, posisi tonton, dan langganan. Cadangan otomatis selalu ada di folder video; simpan salinannya sendiri untuk pindah perangkat. Berkas videonya tidak ikut.",
       )}
-      <div class="flex flex-wrap gap-2">
+      <div class="flex w-full flex-wrap gap-2 sm:w-auto">
         <button class="btn-soft" onclick={exportBackup} disabled={backupBusy}><Save class="size-4" /> Cadangkan</button>
         <button class="btn-soft" onclick={importBackup} disabled={backupBusy}><History class="size-4" /> Pulihkan</button>
       </div>
@@ -339,7 +339,7 @@
             ? "Begitu diunduh atau diterima lagi, favorit, posisi, dan koleksinya kembali sendiri."
             : "Video ini tidak punya alamat sumber. Kirim lagi dari perangkat lain, dan keterangannya kembali sendiri.",
         )}
-        <div class="flex flex-wrap gap-2">
+        <div class="flex w-full flex-wrap gap-2 sm:w-auto">
           {#if missing.downloadable}
             <button class="btn-soft" onclick={downloadMissing} disabled={backupBusy}><Download class="size-4" /> Unduh lagi {missing.downloadable}</button>
           {/if}

@@ -539,7 +539,7 @@ export function createMockBackend(): Backend {
     backupDismissFound: async () => {},
     backupExport: async () => true,
     backupImport: async () => ({ videos: 46, missing: 2, collections: 5, subscriptions: 3 }),
-    backupMissing: async () => (location.search.includes("pulih=1") ? { total: 2, downloadable: 2 } : { total: 0, downloadable: 0 }),
+    backupMissing: async () => (location.search.includes("hilang=1") || location.search.includes("pulih=1") ? { total: 2, downloadable: 2 } : { total: 0, downloadable: 0 }),
     backupDownloadMissing: async () => 2,
     backupForgetMissing: async () => {},
 
