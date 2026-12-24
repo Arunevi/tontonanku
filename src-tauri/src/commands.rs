@@ -290,16 +290,7 @@ pub struct ToolInfo {
 
 #[tauri::command]
 pub async fn tool_info(app: AppHandle) -> ToolInfo {
-    let version = match downloader::ytdlp::command(&app) {
-        Ok(cmd) => cmd
-            .arg("--version")
-            .output()
-            .await
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
-        Err(_) => None,
-    };
+    let version = crate::tools::ytdlp_version(&app).await;
     use crate::tools::{path, Tool};
     ToolInfo {
         ytdlp_version: version,
@@ -310,21 +301,11 @@ pub async fn tool_info(app: AppHandle) -> ToolInfo {
 
 #[tauri::command]
 pub async fn update_ytdlp(app: AppHandle) -> AppResult<String> {
-    let out = downloader::ytdlp::command(&app)?.arg("-U").output().await?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if out.status.success() {
-        let last = stdout.lines().last().unwrap_or("yt-dlp sudah versi terbaru.").to_string();
-        Ok(last)
-    } else {
-        let lines: Vec<String> = stderr.lines().chain(stdout.lines()).map(String::from).collect();
-        Err(match downloader::ytdlp::classify_error(&lines) {
-            AppError::YtDlp(m) => AppError::YtDlp(format!(
-                "Gagal memperbarui yt-dlp. {m}"
-            )),
-            other => other,
-        })
-    }
+    use crate::tools::{update_ytdlp, Channel};
+    Ok(match update_ytdlp(&app, Channel::Stable).await? {
+        Some(v) => format!("yt-dlp diperbarui ke versi {v}."),
+        None => "yt-dlp sudah versi terbaru.".into(),
+    })
 }
 
 // ---------- Alat pengunduh ----------
@@ -358,6 +339,122 @@ pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
 #[tauri::command]
 pub fn open_release_page(app: AppHandle) -> AppResult<()> {
     crate::updater::open_release_page(&app)
+}
+
+// ---------- Clipboard ----------
+
+/// Isi teks clipboard. Dibaca lewat sistem, bukan `navigator.clipboard` milik WebView yang
+/// menampilkan tombol konfirmasi "Paste" di Mac dan ditolak di Android.
+#[tauri::command]
+pub async fn read_clipboard(app: AppHandle) -> AppResult<String> {
+    #[cfg(target_os = "android")]
+    return crate::android::read_clipboard(&app).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(|| match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            Ok(t) => Ok(t),
+            Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+            Err(e) => Err(AppError::Other(format!("Clipboard tidak bisa dibaca: {e}"))),
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+    }
+}
+
+// ---------- Penyimpanan aman (Android) dan cadangan ----------
+
+#[tauri::command]
+pub fn storage_location(app: AppHandle) -> AppResult<crate::storage::Location> {
+    crate::storage::location(&app)
+}
+
+/// Pindah ke Movies/TontonanKu. `ask` = minta izinnya bila belum ada.
+#[tauri::command]
+pub async fn use_safe_storage(app: AppHandle, ask: bool) -> AppResult<crate::storage::Location> {
+    crate::storage::use_movies(&app, ask).await
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| AppError::Other(e.to_string()))?
+}
+
+/// Tulis cadangan otomatis sekarang (dipanggil saat aplikasi disembunyikan).
+#[tauri::command]
+pub async fn backup_now(app: AppHandle) -> AppResult<bool> {
+    blocking(move || crate::backup::auto_save(&app, true)).await
+}
+
+#[tauri::command]
+pub async fn backup_found(app: AppHandle) -> AppResult<Option<crate::backup::FoundBackup>> {
+    blocking(move || Ok(crate::backup::found(&app))).await
+}
+
+#[tauri::command]
+pub async fn backup_restore_found(app: AppHandle) -> AppResult<crate::backup::RestoreResult> {
+    blocking(move || crate::backup::restore_found(&app)).await
+}
+
+#[tauri::command]
+pub async fn backup_dismiss_found(app: AppHandle) -> AppResult<()> {
+    blocking(move || crate::backup::dismiss_found(&app)).await
+}
+
+/// Berkas sementara untuk pemilih dokumen Android (WebView tidak memberi path biasa di sana).
+fn picker_file(app: &AppHandle) -> AppResult<PathBuf> {
+    use tauri::Manager;
+    let dir = app.path().app_cache_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join("cadangan-pilihan.json"))
+}
+
+/// Menyimpan cadangan ke tempat pilihan pengguna. `path` dari dialog simpan di komputer;
+/// di Android pemilihnya dibuka dari sini. `false` bila dibatalkan.
+#[tauri::command]
+pub async fn backup_export(app: AppHandle, path: Option<String>, name: String) -> AppResult<bool> {
+    if cfg!(target_os = "android") {
+        let tmp = picker_file(&app)?;
+        let (a, t) = (app.clone(), tmp.clone());
+        blocking(move || crate::backup::export_to(&a, &t)).await?;
+        let saved = crate::android::save_document(&app, &tmp, &name).await;
+        let _ = std::fs::remove_file(&tmp);
+        return saved;
+    }
+    let Some(path) = path else { return Ok(false) };
+    blocking(move || crate::backup::export_to(&app, std::path::Path::new(&path))).await?;
+    Ok(true)
+}
+
+/// Memulihkan dari berkas pilihan pengguna. `None` bila dibatalkan.
+#[tauri::command]
+pub async fn backup_import(app: AppHandle, path: Option<String>) -> AppResult<Option<crate::backup::RestoreResult>> {
+    if cfg!(target_os = "android") {
+        let tmp = picker_file(&app)?;
+        if !crate::android::open_document(&app, &tmp).await? {
+            return Ok(None);
+        }
+        let t = tmp.clone();
+        let result = blocking(move || crate::backup::restore_from(&app, &t)).await;
+        let _ = std::fs::remove_file(&tmp);
+        return result.map(Some);
+    }
+    let Some(path) = path else { return Ok(None) };
+    blocking(move || crate::backup::restore_from(&app, std::path::Path::new(&path))).await.map(Some)
+}
+
+#[tauri::command]
+pub fn backup_missing(app: AppHandle) -> AppResult<crate::backup::MissingInfo> {
+    crate::backup::missing_info(&app)
+}
+
+#[tauri::command]
+pub fn backup_download_missing(app: AppHandle) -> AppResult<usize> {
+    crate::backup::download_missing(&app)
+}
+
+#[tauri::command]
+pub fn backup_forget_missing(app: AppHandle) -> AppResult<()> {
+    crate::backup::forget_missing(&app)
 }
 
 // ---------- Ganti nama, impor, penyimpanan ----------

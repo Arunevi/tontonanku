@@ -177,6 +177,10 @@ setInterval(() => {
   }
 }, 500);
 
+let mockStorage = location.search.includes("hp=1")
+  ? { dir: "/storage/emulated/0/Android/data/id.tontonanku.app/files/Movies/TontonanKu", safe: false, atRisk: 12 }
+  : { dir: "/Users/kamu/Movies/TontonanKu", safe: true, atRisk: 0 };
+
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
 export function createMockBackend(): Backend {
@@ -517,6 +521,27 @@ export function createMockBackend(): Backend {
     downloadSubscriptionItem: async () => {},
     skipSubscriptionItem: async () => {},
     onSubscriptionsChanged: async () => () => {},
+
+    readClipboard: () => navigator.clipboard.readText(),
+    // `?hp=1` meniru HP Android yang belum memakai folder aman; `?pulih=1` meniru pasang ulang.
+    storageLocation: async () => mockStorage,
+    useSafeStorage: async (ask) => {
+      if (ask) mockStorage = { dir: "/storage/emulated/0/Movies/TontonanKu", safe: true, atRisk: 0 };
+      return mockStorage;
+    },
+    onStorageMove: async () => () => {},
+    backupNow: async () => true,
+    backupFound: async () =>
+      location.search.includes("pulih=1")
+        ? { createdAt: Date.now() - 3 * 3600_000, device: "Samsung SM-A556E", videos: 48, present: 46, collections: 5 }
+        : null,
+    backupRestoreFound: async () => (await delay(500), { videos: 46, missing: 2, collections: 5, subscriptions: 3 }),
+    backupDismissFound: async () => {},
+    backupExport: async () => true,
+    backupImport: async () => ({ videos: 46, missing: 2, collections: 5, subscriptions: 3 }),
+    backupMissing: async () => (location.search.includes("hilang=1") || location.search.includes("pulih=1") ? { total: 2, downloadable: 2 } : { total: 0, downloadable: 0 }),
+    backupDownloadMissing: async () => 2,
+    backupForgetMissing: async () => {},
 
     lanStatus: async () => ({
       running: settings.lanEnabled,

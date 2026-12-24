@@ -23,7 +23,7 @@
   } from "@lucide/svelte";
   import { flip } from "svelte/animate";
   import { fly } from "svelte/transition";
-  import { api } from "../api";
+  import { api, isAndroid } from "../api";
   import { copyText, errorReport } from "../clipboard";
   import { errorTitle, formatBytes, formatEta, formatRelative, formatSpeed, qualityChoices, qualityLabel, subtitleLabel, toAppError } from "../format";
   import { store, type MenuItem } from "../store.svelte";
@@ -130,10 +130,19 @@
 
   async function paste() {
     try {
-      url = (await navigator.clipboard.readText()).trim();
+      const text = (await api.readClipboard()).trim();
+      if (!text) {
+        store.toast({ tone: "info", title: "Clipboard kosong", message: "Salin dulu tautan videonya, lalu tekan Tempel lagi." });
+        return;
+      }
+      url = text;
       inputError = null;
     } catch {
-      store.toast({ tone: "info", title: "Tidak bisa membaca clipboard", message: "Tempel manual dengan ⌘V." });
+      store.toast({
+        tone: "info",
+        title: "Tidak bisa membaca clipboard",
+        message: isAndroid ? "Tahan jari di kotak tautan, lalu pilih Tempel." : "Tempel manual dengan ⌘V atau Ctrl+V.",
+      });
     }
   }
 

@@ -1,6 +1,8 @@
 //! TontonanKu — aplikasi desktop untuk mengunduh video ke penyimpanan lokal
 //! dan menontonnya kapan saja tanpa internet.
 
+mod android;
+mod backup;
 mod commands;
 mod db;
 mod downloader;
@@ -11,6 +13,7 @@ mod manage;
 mod media;
 mod net;
 mod state;
+mod storage;
 mod subscriptions;
 mod tools;
 mod updater;
@@ -27,6 +30,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(android::init())
         .setup(|app| {
             let handle = app.handle();
             let data_dir = handle.path().app_data_dir()?;
@@ -34,7 +38,10 @@ pub fn run() {
             // Alat pengunduh (yt-dlp, ffmpeg, Deno) diunduh ke sini saat pertama dibuka.
             tools::init(handle.path().app_local_data_dir()?.join("bin"));
             #[cfg(target_os = "android")]
-            std::thread::spawn(tools::android::prepare);
+            std::thread::spawn(|| {
+                tools::android::clean_old_ytdlp();
+                tools::android::prepare();
+            });
 
             let default_dir: PathBuf = handle
                 .path()
@@ -59,6 +66,8 @@ pub fn run() {
             subscriptions::start_worker(handle);
             media::start_worker(handle);
             wifi::start_monitor(handle);
+            tools::start_ytdlp_worker(handle);
+            backup::start_worker(handle);
             {
                 let s = handle.state::<AppState>().settings();
                 lan::apply(handle, s.lan_enabled, &s.device_name);
@@ -105,6 +114,18 @@ pub fn run() {
             commands::install_tools,
             commands::install_app_update,
             commands::open_release_page,
+            commands::read_clipboard,
+            commands::storage_location,
+            commands::use_safe_storage,
+            commands::backup_now,
+            commands::backup_found,
+            commands::backup_restore_found,
+            commands::backup_dismiss_found,
+            commands::backup_export,
+            commands::backup_import,
+            commands::backup_missing,
+            commands::backup_download_missing,
+            commands::backup_forget_missing,
             commands::rename_video,
             commands::import_files,
             commands::convert_video,
@@ -140,6 +161,7 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::ExitRequested { .. } = event {
             downloader::shutdown(handle);
+            let _ = backup::auto_save(handle, true);
             lan::leave();
             lan::apply(handle, false, "");
         }

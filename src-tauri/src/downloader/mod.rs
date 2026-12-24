@@ -194,10 +194,15 @@ pub struct InspectResult {
 /// Membaca isi URL (video tunggal atau playlist) tanpa mengunduh apa pun.
 pub async fn inspect(app: &AppHandle, raw_url: &str) -> AppResult<InspectResult> {
     let url = ytdlp::validate_url(raw_url)?;
-    let output = ytdlp::command(app)?
-        .args(ytdlp::expand_args(&url))
-        .output()
-        .await?;
+    let since = crate::tools::ytdlp_generation();
+    let read = || async { Ok::<_, AppError>(ytdlp::command(app)?.args(ytdlp::expand_args(&url)).output().await?) };
+    let mut output = read().await?;
+    if output.stdout.is_empty()
+        && ytdlp::looks_outdated(&String::from_utf8_lossy(&output.stderr))
+        && crate::tools::refresh_ytdlp(app, since).await
+    {
+        output = read().await?;
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut entries: Vec<_> = stdout.lines().filter_map(ytdlp::parse_entry).collect();
     if entries.is_empty() {
@@ -471,11 +476,55 @@ pub fn pump(app: &AppHandle) {
     for id in to_start {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let result = run_job(&app, &id).await;
+            let result = run_with_refresh(&app, &id).await;
             finish_job(&app, &id, result);
             pump(&app);
         });
     }
+}
+
+/// Menjalankan unduhan; bila YouTube menolaknya karena yt-dlp sudah ketinggalan
+/// (mis. HTTP 403), yt-dlp diperbarui lalu unduhan diulang sekali.
+async fn run_with_refresh(app: &AppHandle, id: &str) -> AppResult<PathBuf> {
+    let since = crate::tools::ytdlp_generation();
+    let first = run_job(app, id).await;
+    let st = state(app);
+    let (stopped, outdated) = {
+        let inner = st.downloads.lock();
+        let job = inner.jobs.iter().find(|j| j.id == id);
+        (
+            job.map(|j| j.status == JobStatus::Canceled).unwrap_or(true) || inner.pause_requested.contains(id),
+            job.and_then(|j| j.log.as_deref()).map(ytdlp::looks_outdated).unwrap_or(false),
+        )
+    };
+    if first.is_ok() || stopped || !outdated {
+        return first;
+    }
+    st.downloads.update(app, id, |j| {
+        j.stage = "Memperbarui yt-dlp".into();
+        j.speed = None;
+        j.eta = None;
+    });
+    if !crate::tools::refresh_ytdlp(app, since).await {
+        return first;
+    }
+    // Dibatalkan atau dijeda selama yt-dlp diperbarui.
+    let go = {
+        let inner = st.downloads.lock();
+        let running = inner.jobs.iter().any(|j| j.id == id && matches!(j.status, JobStatus::Running | JobStatus::Processing));
+        running && !inner.pause_requested.contains(id)
+    };
+    if !go {
+        return first;
+    }
+    st.downloads.update(app, id, |j| {
+        j.status = JobStatus::Running;
+        j.progress = 0.0;
+        j.downloaded_bytes = 0;
+        j.part = 0;
+        j.log = None;
+    });
+    run_job(app, id).await
 }
 
 async fn run_job(app: &AppHandle, id: &str) -> AppResult<PathBuf> {

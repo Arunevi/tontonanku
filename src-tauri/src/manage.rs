@@ -57,7 +57,7 @@ fn new_base(old_base: &str, title: &str, id: &str) -> String {
 }
 
 /// Semua berkas milik video yang namanya diawali nama dasar berkas utama.
-fn related_files(video: &Video) -> Vec<PathBuf> {
+pub(crate) fn related_files(video: &Video) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = vec![PathBuf::from(&video.file_path)];
     paths.extend(video.files.iter().map(|f| PathBuf::from(&f.file_path)));
     if let Some(t) = &video.thumbnail_path {
@@ -515,7 +515,8 @@ fn find_orphans(dir: &Path, known: &HashSet<PathBuf>, active_ids: &[String]) -> 
             let p = entry.path();
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
-                if depth < 4 {
+                // Folder tersembunyi (cadangan otomatis di .tontonanku) bukan berkas yatim.
+                if depth < 4 && !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
                     stack.push((p, depth + 1));
                 }
                 continue;

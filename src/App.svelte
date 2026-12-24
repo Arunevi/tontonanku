@@ -24,6 +24,8 @@
   import CollectionDialog from "./lib/components/CollectionDialog.svelte";
   import CollectionPicker from "./lib/components/CollectionPicker.svelte";
   import DeleteDialog from "./lib/components/DeleteDialog.svelte";
+  import StorageDialog from "./lib/components/StorageDialog.svelte";
+  import RestoreDialog from "./lib/components/RestoreDialog.svelte";
   import { initParty } from "./lib/party.svelte";
   import { FileInput, LoaderCircle, Menu } from "@lucide/svelte";
   import { formatBytes } from "./lib/format";
@@ -180,7 +182,7 @@
       <Player />
     {/key}
   {/if}
-  {#if store.tools && !store.tools.ready && !store.toolsDialogHidden}
+  {#if store.tools && !store.tools.ready && !store.toolsDialogHidden && !store.storageDialog && !store.foundBackup}
     <Modal title="Selamat datang di TontonanKu" onclose={() => (store.toolsDialogHidden = true)} width="max-w-lg">
       <ToolsSetup />
       <div class="mt-4 flex justify-start">
@@ -189,6 +191,11 @@
         </button>
       </div>
     </Modal>
+  {/if}
+  {#if store.storageDialog}
+    <StorageDialog />
+  {:else if store.foundBackup}
+    <RestoreDialog found={store.foundBackup} />
   {/if}
   {#if store.inspecting}
     <InspectDialog video={store.inspecting} onclose={() => (store.inspecting = null)} />

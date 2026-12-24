@@ -6,6 +6,11 @@ import type {
   ConvertProgress,
   NetStatus,
   WifiInfo,
+  StorageLocation,
+  MoveProgress,
+  FoundBackup,
+  RestoreResult,
+  MissingInfo,
   ImportResult,
   InviteNotice,
   LanStatus,
@@ -103,6 +108,26 @@ export interface Backend {
   onSubtitlesChanged(cb: () => void): Promise<Unlisten>;
   onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<Unlisten>;
   onToolsProgress(cb: (p: ToolsProgress) => void): Promise<Unlisten>;
+
+  /** Isi teks clipboard, dibaca lewat sistem (tanpa konfirmasi "Paste" dari WebView). */
+  readClipboard(): Promise<string>;
+
+  // Penyimpanan aman (Android) dan cadangan
+  storageLocation(): Promise<StorageLocation>;
+  /** Pindah ke Movies/TontonanKu. `ask` = minta izin bila belum ada. */
+  useSafeStorage(ask: boolean): Promise<StorageLocation>;
+  onStorageMove(cb: (p: MoveProgress) => void): Promise<Unlisten>;
+  backupNow(): Promise<boolean>;
+  backupFound(): Promise<FoundBackup | null>;
+  backupRestoreFound(): Promise<RestoreResult>;
+  backupDismissFound(): Promise<void>;
+  /** Simpan cadangan ke tempat pilihan pengguna. `false` bila dibatalkan. */
+  backupExport(): Promise<boolean>;
+  /** Pulihkan dari berkas pilihan pengguna. `null` bila dibatalkan. */
+  backupImport(): Promise<RestoreResult | null>;
+  backupMissing(): Promise<MissingInfo>;
+  backupDownloadMissing(): Promise<number>;
+  backupForgetMissing(): Promise<void>;
 
   // Ganti nama, impor, penyimpanan
   renameVideo(id: string, title: string, renameFiles: boolean): Promise<Video>;
@@ -228,6 +253,33 @@ async function createTauriBackend(): Promise<Backend> {
     onUpdateProgress: (cb) => listen<UpdateProgress>("update://progress", (e) => cb(e.payload)),
     onToolsProgress: (cb) => listen<ToolsProgress>("tools://progress", (e) => cb(e.payload)),
 
+    readClipboard: () => invoke("read_clipboard"),
+    storageLocation: () => invoke("storage_location"),
+    useSafeStorage: (ask) => invoke("use_safe_storage", { ask }),
+    onStorageMove: (cb) => listen<MoveProgress>("storage://move", (e) => cb(e.payload)),
+    backupNow: () => invoke("backup_now"),
+    backupFound: () => invoke("backup_found"),
+    backupRestoreFound: () => invoke("backup_restore_found"),
+    backupDismissFound: () => invoke("backup_dismiss_found"),
+    backupExport: async () => {
+      const name = `tontonanku-cadangan-${new Date().toISOString().slice(0, 10)}.json`;
+      // Di Android pemilih tempatnya dibuka dari sisi aplikasi.
+      const path = isAndroid
+        ? null
+        : await dialog.save({ title: "Simpan cadangan", defaultPath: name, filters: [{ name: "Cadangan TontonanKu", extensions: ["json"] }] });
+      if (!isAndroid && !path) return false;
+      return invoke("backup_export", { path, name });
+    },
+    backupImport: async () => {
+      const path = isAndroid
+        ? null
+        : await dialog.open({ title: "Pilih cadangan", filters: [{ name: "Cadangan TontonanKu", extensions: ["json"] }] });
+      if (!isAndroid && typeof path !== "string") return null;
+      return invoke("backup_import", { path });
+    },
+    backupMissing: () => invoke("backup_missing"),
+    backupDownloadMissing: () => invoke("backup_download_missing"),
+    backupForgetMissing: () => invoke("backup_forget_missing"),
     renameVideo: (id, title, renameFiles) => invoke("rename_video", { id, title, renameFiles }),
     pickMediaFiles: async () => {
       const res = await dialog.open({

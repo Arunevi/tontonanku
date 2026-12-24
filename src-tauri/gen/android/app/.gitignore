@@ -4,3 +4,5 @@
 /tauri.build.gradle.kts
 /proguard-tauri.pro
 /tauri.properties
+# Diambil dari rilis yt-dlp saat build (lihat .github/workflows/build.yml).
+/src/main/res/raw/ytdlp
