@@ -33,7 +33,7 @@ Aplikasi desktop untuk mengunduh video (YouTube dan situs lain yang didukung yt-
 - **Android: unduhan di latar**: unduhan dan kiriman tetap jalan saat layar mati, dengan progres di notifikasi. Android 15 ke atas membatasinya sekitar 6 jam per hari.
 - **yt-dlp selalu baru**: diperiksa sekali sehari. Bila YouTube menolak unduhan (HTTP 403), yt-dlp diperbarui ke versi harian dan unduhannya diulang otomatis.
 - **Cadangkan dan pulihkan**: koleksi, favorit, posisi tonton, dan langganan dicadangkan otomatis ke folder video (`.tontonanku/cadangan.json`). Setelah pasang ulang, pustaka lama langsung ditawarkan untuk dipulihkan. Bisa juga disimpan ke berkas sendiri dari Pengaturan → Cadangan untuk pindah perangkat.
-- **Android: video aman dari copot pasang**: dengan izin akses berkas, video disimpan di `Movies/TontonanKu`, bukan di folder aplikasi yang ikut terhapus. Pembaruan APK diunduh dan dipasang dari dalam aplikasi.
+- **Android: video aman dari copot pasang**: dengan izin akses berkas, video disimpan di `Movies/TontonanKu`, bukan di folder aplikasi yang ikut terhapus. Pembaruan APK diunduh dan dipasang dari dalam aplikasi; selama APK belum ditandatangani kunci tetap (`scripts/kunci-android.sh`), versi lama masih harus dicopot dulu.
 - **Koleksi & favorit**: playlist buatan sendiri yang bisa bertingkat (mis. Musik → nama band → album). Membuka koleksi induk menampilkan semua video di dalamnya termasuk subkoleksi; subkoleksi dibuka lewat pohon koleksi di menu kiri. Tombol hati di setiap video.
 - **Pengaturan**: folder penyimpanan, kualitas default, jumlah unduhan paralel (1–6), tombol perbarui yt-dlp, mode gelap/terang.
 - **Offline**: font, ikon, thumbnail, dan subtitle semuanya lokal. Satu-satunya akses internet adalah proses yt-dlp saat mengunduh.
