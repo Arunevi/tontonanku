@@ -1,25 +1,30 @@
 <script lang="ts">
-  import { Clapperboard, FolderInput, Pencil, Plus, Send, Trash2 } from "@lucide/svelte";
+  import { Clapperboard, EllipsisVertical, FolderInput, Pencil, Plus, Send, Trash2 } from "@lucide/svelte";
   import { api } from "../api";
   import { childrenOf, descendantIds } from "../collections";
   import { store } from "../store.svelte";
   import { collectionAreaMenu, collectionMenu } from "../menus";
 
-  // Halaman ini menampilkan koleksi teratas; subkoleksi dibuka lewat menu kiri.
+  // Halaman ini menampilkan koleksi teratas; subkoleksi dibuka lewat menu kiri, atau di HP dari halaman koleksinya.
   const topLevel = $derived(childrenOf(store.collections, null));
   const subsOf = (id: number) => descendantIds(store.collections, id).size - 1;
 </script>
 
-<header class="flex items-end justify-between pt-4">
+{#snippet about()}
+  <p class="mt-1 text-sm text-muted">Kelompokkan video jadi playlist buatanmu sendiri. Koleksi bisa berisi subkoleksi, misalnya Musik → nama band.</p>
+{/snippet}
+
+<header class="flex justify-between pt-4 {store.narrow ? 'items-center gap-4' : 'items-end'}">
   <div>
     <h1 class="page-title">Koleksi</h1>
-    <p class="mt-1 text-sm text-muted">Kelompokkan video jadi playlist buatanmu sendiri. Koleksi bisa berisi subkoleksi, misalnya Musik → nama band.</p>
+    {#if !store.narrow}{@render about()}{/if}
   </div>
-  <button class="btn-primary" onclick={() => (store.collectionDialog = { kind: "create", parentId: null })}><Plus class="size-4" /> Koleksi baru</button>
+  <button class="btn-primary {store.narrow ? 'shrink-0' : ''}" onclick={() => (store.collectionDialog = { kind: "create", parentId: null })}><Plus class="size-4" /> Koleksi baru</button>
 </header>
+{#if store.narrow}{@render about()}{/if}
 
 <div
-  class="mt-8 grid min-h-[50vh] grid-cols-[repeat(auto-fill,minmax(250px,1fr))] content-start gap-6"
+  class="mt-8 grid min-h-[50vh] content-start {store.narrow ? 'grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3' : 'grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-6'}"
   role="list"
   oncontextmenu={(e) => store.openContextMenu(e, collectionAreaMenu())}
 >
@@ -45,6 +50,16 @@
           <p class="text-xs text-white/70">{c.videoCount} video{subsOf(c.id) ? ` · ${subsOf(c.id)} subkoleksi` : ""}</p>
         </div>
       </button>
+      {#if store.narrow}
+        <button
+          class="icon-btn absolute right-1.5 top-1.5 size-10 bg-black/50 text-white"
+          onclick={(e) => store.openMenuAt(e.currentTarget, `collection:${c.id}`, collectionMenu(c))}
+          aria-label="Menu koleksi {c.name}"
+          aria-haspopup="menu"
+        >
+          <EllipsisVertical class="size-5" />
+        </button>
+      {:else}
       <div class="absolute right-3 top-3 flex gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
           <button
             class="icon-btn size-8 bg-black/60 text-white hover:bg-black/80 hover:text-white"
@@ -68,6 +83,7 @@
             <Trash2 class="size-3.5" />
           </button>
         </div>
+      {/if}
     </div>
   {:else}
     <div class="col-span-full flex flex-col items-center rounded-2xl border border-dashed border-line py-16 text-center">

@@ -71,6 +71,8 @@
   /** Diperkecil ke menu kiri: kontrol ringkas, keyboard untuk halaman lain. */
   const docked = $derived(mode === "dock");
   const compact = $derived(docked);
+  /** Di HP pemutar kecil berupa bilah selebar layar di atas navbar bawah. */
+  const bar = $derived(docked && store.narrow);
   /** Halaman tonton seperti YouTube. */
   const watch = $derived(mode === "watch");
 
@@ -941,7 +943,9 @@
     applySubtitles();
   });
 
-  // ---------- Disimpan di menu kiri ----------
+  // ---------- Disimpan di menu kiri (komputer) atau di atas navbar bawah (HP) ----------
+
+  const minimizeLabel = $derived(store.narrow ? "Perkecil, tetap diputar" : "Perkecil ke menu kiri, tetap diputar");
 
   let wrapperHeight = $state(0);
   let dockRect = $state<{ left: number; top: number; width: number } | null>(null);
@@ -969,8 +973,9 @@
       measure();
       observer = new ResizeObserver(measure);
       observer.observe(slot);
-      // Isi menu di bawah ruang ini (tombol pembaruan) bisa berubah dan menggeser posisinya.
-      if (slot.parentElement) observer.observe(slot.parentElement);
+      // Isi di bawah ruang ini (tombol pembaruan, navbar bawah) bisa berubah dan menggeser posisinya.
+      const around = slot.closest("[data-bottom-ui]") ?? slot.parentElement;
+      if (around) observer.observe(around);
       observer.observe(document.body);
     });
     window.addEventListener("resize", measure);
@@ -1061,9 +1066,9 @@
 
 <div
   class={watch
-    ? "fixed inset-y-0 left-0 right-0 z-30 overflow-y-auto bg-bg text-fg md:left-60"
+    ? `fixed inset-y-0 right-0 z-30 overflow-y-auto bg-bg text-fg ${store.narrow ? "" : "left-60"}`
     : docked
-        ? "fixed z-40 overflow-hidden rounded-xl bg-black text-white shadow-xl ring-1 ring-white/10"
+        ? `fixed z-40 overflow-hidden rounded-xl bg-black text-white shadow-xl ring-1 ring-white/10 ${bar ? "flex flex-wrap items-center" : ""}`
         : "fixed inset-0 z-50 bg-black text-white"}
   style={docked ? (dockRect ? `left:${dockRect.left}px;top:${dockRect.top}px;width:${dockRect.width}px` : "visibility:hidden") : undefined}
   bind:clientHeight={wrapperHeight}
@@ -1078,11 +1083,11 @@
     <div class={watch ? "min-w-0" : "contents"}>
       {#if watch}
         <div class="mb-4 flex items-center gap-2">
-          <button class="btn-soft h-9" onclick={back} title={paused ? "Kembali" : "Kembali (tetap diputar di menu kiri)"}>
+          <button class="btn-soft h-9" onclick={back} title={paused ? "Kembali" : store.narrow ? "Kembali (tetap diputar)" : "Kembali (tetap diputar di menu kiri)"}>
             <ArrowLeft class="size-4" /> Kembali
           </button>
-          <button class="btn-soft ml-auto h-9" onclick={minimize} title="Perkecil ke menu kiri, tetap diputar">
-            <PanelLeftClose class="size-4" /> {store.narrow ? "Perkecil" : "Perkecil ke menu"}
+          <button class="btn-soft ml-auto h-9" onclick={minimize} title={minimizeLabel}>
+            {#if store.narrow}<ChevronDown class="size-4" /> Perkecil{:else}<PanelLeftClose class="size-4" /> Perkecil ke menu{/if}
           </button>
         </div>
       {/if}
@@ -1090,7 +1095,9 @@
         class={watch
           ? `relative aspect-video w-full overflow-hidden rounded-2xl bg-black text-white ${controlsVisible ? "" : "cursor-none"}`
           : compact
-            ? "relative"
+            ? bar && !audioOnly
+              ? "relative w-[100px] shrink-0"
+              : "relative"
             : `absolute inset-0 ${controlsVisible ? "" : "cursor-none"}`}
         onmousemove={() => !compact && poke()}
         oncontextmenu={videoContextMenu}
@@ -1113,6 +1120,9 @@
           <div class="flex flex-col items-center gap-2"><PictureInPicture2 class="size-6" /> Diputar di Picture in Picture</div>
         </div>
       {/if}
+      {#if bar}
+        <button class="absolute inset-0" onclick={() => store.expandPlayer()} aria-label="Buka halaman tonton"></button>
+      {:else}
       <!-- Kontrol mini di atas video -->
       <div class="absolute inset-0 flex items-center justify-center {docked ? 'gap-1' : 'gap-2'} bg-black/40 opacity-0 transition-opacity group-hover/mini:opacity-100">
         <button class="icon-btn {docked ? 'size-8' : 'size-10'} bg-white/15 text-white hover:bg-white/25 hover:text-white" onclick={() => seekBy(-10)} aria-label="Mundur 10 detik">
@@ -1136,6 +1146,7 @@
           <X class="size-4" />
         </button>
       </div>
+      {/if}
     {/if}
   </div>
 
@@ -1463,7 +1474,7 @@
               {/if}
               {#if mode === "full" && !showMinBtn}
                 <button class="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-white/10" onclick={minimize}>
-                  <PanelLeftClose class="size-4 text-white/70" /> Perkecil ke menu kiri
+                  {#if store.narrow}<ChevronDown class="size-4 text-white/70" /> Perkecil{:else}<PanelLeftClose class="size-4 text-white/70" /> Perkecil ke menu kiri{/if}
                 </button>
               {/if}
             {:else if settingsPage === "chapters"}
@@ -1640,8 +1651,8 @@
             </button>
           {/if}
           {#if showMinBtn}
-            <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label="Perkecil ke menu kiri" title="Perkecil ke menu kiri, tetap diputar">
-              <PanelLeftClose class="size-5" />
+            <button class="icon-btn size-10 text-white/80 hover:bg-white/10 hover:text-white" onclick={minimize} aria-label={store.narrow ? "Perkecil" : "Perkecil ke menu kiri"} title={minimizeLabel}>
+              {#if store.narrow}<ChevronDown class="size-5" />{:else}<PanelLeftClose class="size-5" />{/if}
             </button>
           {/if}
           <button
@@ -1665,19 +1676,19 @@
 
   {#if compact}
     <!-- Bilah info pemutar mini -->
-    <div class="relative flex items-center {docked ? 'gap-1.5 px-2.5 py-2' : 'gap-3 px-3 py-2.5'}">
+    <div class="flex items-center {bar ? 'h-14 min-w-0 flex-1 gap-1 pl-3 pr-1' : docked ? 'relative gap-1.5 px-2.5 py-2' : 'relative gap-3 px-3 py-2.5'}">
       {#if audioOnly && !docked}
         <button class="relative grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg bg-white/10" onclick={() => store.expandPlayer()} aria-label="Perbesar pemutar">
           {#if poster}<img src={poster} alt="" class="size-full object-cover" />{:else}<Music class="size-5 text-white/60" />{/if}
         </button>
       {/if}
       <button class="min-w-0 flex-1 text-left" onclick={() => store.expandPlayer()} title="Buka pemutar">
-        <p class="truncate {docked ? 'text-xs' : 'text-[13px]'} font-semibold">{video.title}</p>
+        <p class="truncate {docked && !bar ? 'text-xs' : 'text-[13px]'} font-semibold">{video.title}</p>
         <p class="truncate text-[11px] text-white/60">
           {docked ? `${formatDuration(current)} / ${formatDuration(duration)}` : `${video.channel} · ${formatDuration(current)} / ${formatDuration(duration)}`}
         </p>
       </button>
-      <button class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white hover:bg-white/10 hover:text-white" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
+      <button class="icon-btn {bar ? 'size-11' : docked ? 'size-8' : 'size-9'} shrink-0 text-white hover:bg-white/10 hover:text-white" onclick={toggle} aria-label={paused ? "Putar" : "Jeda"}>
         {#if paused}<Play class="size-4 fill-current" />{:else}<Pause class="size-4 fill-current" />{/if}
       </button>
       {#if nextVideo && !docked}
@@ -1685,8 +1696,8 @@
           <SkipForward class="size-4" />
         </button>
       {/if}
-      {#if audioOnly}
-        <button class="icon-btn {docked ? 'size-8' : 'size-9'} shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={close} aria-label="Tutup pemutar">
+      {#if audioOnly || bar}
+        <button class="icon-btn {bar ? 'size-11' : docked ? 'size-8' : 'size-9'} shrink-0 text-white/80 hover:bg-white/10 hover:text-white" onclick={close} aria-label="Tutup pemutar">
           <X class="size-4" />
         </button>
       {/if}
@@ -1695,7 +1706,7 @@
       </div>
     </div>
     {#if countdown != null && nextVideo}
-      <div class="flex items-center gap-2 border-t border-white/10 px-3 py-2 text-xs text-white/70">
+      <div class="flex w-full items-center gap-2 border-t border-white/10 px-3 py-2 text-xs text-white/70">
         <span class="min-w-0 flex-1 truncate">Berikutnya dalam {countdown} dtk: {nextVideo.title}</span>
         <button class="font-semibold text-accent hover:underline" onclick={cancelCountdown}>Batal</button>
       </div>
@@ -1707,7 +1718,7 @@
           <h1 class="font-display text-2xl font-semibold leading-snug">{video.title}</h1>
           <div class="mt-3 flex flex-wrap items-center gap-3">
             <p class="text-sm text-muted">{video.channel}{uploaded ? ` · ${uploaded}` : ""}</p>
-            <div class="ml-auto flex gap-2">
+            <div class="flex gap-2 {store.narrow ? 'flex-wrap whitespace-nowrap' : 'ml-auto'}">
               {#if store.party}
                 <button class="btn-soft h-9 text-accent" onclick={() => (store.partyPicker = true)} title="Nonton bareng">
                   <Users class="size-4" />
@@ -1740,9 +1751,11 @@
               </button>
             </div>
           {/if}
+          {#if !store.narrow}
           <p class="mt-4 text-[11px] text-muted/70">
             Spasi putar/jeda · tahan Spasi 2x · ←/→ 10 dtk · ↑/↓ volume · F layar penuh · C subtitle · P PiP · I detail · N berikutnya · klik kanan untuk menu · Esc kembali
           </p>
+          {/if}
         </div>
       {/if}
     </div>

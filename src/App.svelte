@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, initApi } from "./lib/api";
-  import { store } from "./lib/store.svelte";
+  import { PHONE_QUERY, store } from "./lib/store.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
+  import BottomNav from "./lib/components/BottomNav.svelte";
+  import MoreSheet from "./lib/components/MoreSheet.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import GalleryPage from "./lib/pages/GalleryPage.svelte";
   import DownloadPage from "./lib/pages/DownloadPage.svelte";
@@ -27,7 +29,7 @@
   import StorageDialog from "./lib/components/StorageDialog.svelte";
   import RestoreDialog from "./lib/components/RestoreDialog.svelte";
   import { initParty } from "./lib/party.svelte";
-  import { FileInput, LoaderCircle, Menu } from "@lucide/svelte";
+  import { FileInput, LoaderCircle, Users } from "@lucide/svelte";
   import { formatBytes } from "./lib/format";
 
   // Video yang diseret ke koleksi di menu kiri dimasukkan ke koleksi itu.
@@ -51,7 +53,7 @@
   const dragThumb = $derived(drag.video ? api.fileSrc(drag.video.thumbnailPath) : null);
   const dragHint = $derived.by(() => {
     const t = drag.target;
-    if (!t) return "Seret ke koleksi di menu kiri, atau ke posisi lain";
+    if (!t) return store.narrow ? "Seret ke posisi lain" : "Seret ke koleksi di menu kiri, atau ke posisi lain";
     if (t.kind === "collection") return `Tambahkan ke ${store.collections.find((c) => c.id === t.id)?.name ?? "koleksi"}`;
     return t.after ? "Letakkan sesudahnya" : "Letakkan sebelumnya";
   });
@@ -92,20 +94,38 @@
     if (ready && location.hash.slice(1) !== store.route) history.replaceState(null, "", `#${store.route}`);
   });
 
-  // Pindah halaman di HP menutup laci menu.
+  let mainEl = $state<HTMLElement>();
+
+  // Di HP setiap halaman dibuka dari atas.
   $effect(() => {
     void store.route;
-    void store.filter;
-    store.menuOpen = false;
+    void store.filter.collectionId;
+    void store.filter.favoritesOnly;
+    if (store.narrow) mainEl?.scrollTo({ top: 0 });
   });
 
+  /**
+   * Papan ketik terbuka (HP): halaman memendek. Navbar disembunyikan dulu supaya
+   * kotak yang sedang diisi tetap terlihat. Tinggi penuh diingat per lebar layar (tegak/mendatar).
+   */
+  let keyboardOpen = $state(false);
+  const fullHeights = new Map<number, number>();
+  function watchKeyboard() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const full = Math.max(h, fullHeights.get(w) ?? 0);
+    fullHeights.set(w, full);
+    keyboardOpen = store.narrow && full - h > 140 && !!document.activeElement?.closest("input, textarea");
+  }
+
   onMount(async () => {
-    const mq = window.matchMedia("(max-width: 767px)");
+    const mq = window.matchMedia(PHONE_QUERY);
     const onMq = () => {
       store.narrow = mq.matches;
-      if (!mq.matches) store.menuOpen = false;
+      if (!mq.matches) store.moreOpen = false;
     };
     mq.addEventListener("change", onMq);
+    watchKeyboard();
     try {
       await initApi();
       await store.init();
@@ -119,7 +139,7 @@
   });
 </script>
 
-<svelte:window {oncontextmenu} />
+<svelte:window {oncontextmenu} onresize={watchKeyboard} />
 
 {#if failed}
   <div class="grid h-full place-items-center p-10 text-center">
@@ -129,18 +149,20 @@
     </div>
   </div>
 {:else if ready}
-  <div class="flex h-full">
-    <Sidebar />
-    {#if store.narrow && store.menuOpen}
-      <button class="fixed inset-0 z-[55] bg-black/50 backdrop-blur-sm" onclick={() => (store.menuOpen = false)} aria-label="Tutup menu"></button>
-    {/if}
-    <main class="relative min-w-0 flex-1 overflow-y-auto">
+  <div class="flex h-full {store.narrow ? 'flex-col' : ''}">
+    {#if !store.narrow}<Sidebar />{/if}
+    <main bind:this={mainEl} class="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
       {#if store.narrow}
-        <!-- Bilah atas di HP: tombol menu dan nama aplikasi. -->
-        <div class="sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-line bg-bg/85 px-2 backdrop-blur-xl">
-          <button class="icon-btn size-11" onclick={() => (store.menuOpen = true)} aria-label="Buka menu"><Menu class="size-5" /></button>
+        <!-- Bilah atas di HP: nama aplikasi, dan nonton bareng bila sedang berjalan. -->
+        <div class="sticky top-0 z-20 flex h-12 items-center gap-2.5 border-b border-line bg-bg/85 px-4 backdrop-blur-xl">
           <img src="/logo.svg" alt="" class="size-7 rounded-lg" />
           <p class="font-display text-[16px] font-bold tracking-tight">TontonanKu</p>
+          {#if store.party}
+            <button class="ml-auto flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-accent-soft px-3 text-xs font-medium text-accent" onclick={() => (store.partyPicker = true)}>
+              <Users class="size-4 shrink-0" />
+              <span class="truncate">{store.party.role === "host" ? `Nonton bareng · ${store.party.members.length} ikut` : `Bersama ${store.party.hostName}`}</span>
+            </button>
+          {/if}
         </div>
       {:else}
         <div data-tauri-drag-region class="sticky top-0 z-20 h-7 w-full"></div>
@@ -163,7 +185,21 @@
         </div>
       {/key}
     </main>
+    {#if store.narrow}
+      <div class="shrink-0" data-bottom-ui bind:clientHeight={store.bottomHeight}>
+        {#if store.player?.mode === "dock"}
+          <!-- Tempat pemutar kecil di HP (pemutarnya sendiri diposisikan di atas ruang ini). -->
+          <div class="border-t border-line bg-surface p-1.5">
+            <div id="player-dock" style="height: {store.dockHeight || 56}px"></div>
+          </div>
+        {/if}
+        {#if !keyboardOpen}<BottomNav />{/if}
+      </div>
+    {/if}
   </div>
+  {#if store.narrow && store.moreOpen}
+    <MoreSheet />
+  {/if}
   {#if drag.video}
     <!-- Bayangan video yang sedang diseret. -->
     <div
@@ -236,16 +272,11 @@
       </div>
     </div>
   {/if}
-  {#if store.narrow && store.player?.mode === "dock"}
-    <!-- HP: pemutar kecil melayang di pojok kanan bawah (tidak di menu kiri). -->
-    <div
-      id="player-dock"
-      class="pointer-events-none fixed bottom-3 right-3 z-30 w-56"
-      style="height: {store.dockHeight || (store.player.video.audioOnly ? 60 : 126)}px"
-    ></div>
-  {/if}
   {#if store.importProgress || transfers.length}
-    <div class="fixed bottom-5 right-5 z-[80] flex w-[calc(100vw-2.5rem)] max-w-80 flex-col gap-2">
+    <div
+      class="fixed bottom-5 right-5 z-[80] flex w-[calc(100vw-2.5rem)] max-w-80 flex-col gap-2"
+      style={store.narrow ? `bottom: ${store.floatingBottom}px` : undefined}
+    >
       {#if store.importProgress}
         {const p = $derived(store.importProgress)}
         <div class="card p-3 shadow-card">

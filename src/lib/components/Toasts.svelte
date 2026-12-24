@@ -14,7 +14,9 @@
   }
 </script>
 
-<div class="pointer-events-none fixed bottom-6 right-3 z-[100] flex w-[calc(100vw-1.5rem)] max-w-[360px] flex-col gap-3 md:right-6">
+<div class="pointer-events-none fixed bottom-6 right-3 z-[100] flex w-[calc(100vw-1.5rem)] max-w-[360px] flex-col gap-3 md:right-6"
+  style={!store.narrow ? undefined : store.moreOpen ? "bottom: auto; top: 12px" : `bottom: ${store.floatingBottom}px`}
+>
   {#each store.toasts as t (t.id)}
     <div
       class="pointer-events-auto flex gap-3 rounded-2xl border border-line bg-elevated/95 p-4 shadow-card backdrop-blur-xl"
