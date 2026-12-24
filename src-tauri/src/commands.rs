@@ -600,6 +600,24 @@ pub fn lan_status() -> crate::lan::LanStatus {
     crate::lan::status()
 }
 
+/// Menyapa seluruh jaringan sekali lagi (daftar perangkat dibuka atau "Cari lagi").
+#[tauri::command]
+pub fn lan_search() {
+    crate::lan::search()
+}
+
+/// Izin jaringan lokal Android 17+. Di sistem lain selalu `true`; macOS bertanya sendiri.
+#[tauri::command]
+pub async fn lan_permission(app: AppHandle, ask: bool) -> AppResult<bool> {
+    if cfg!(target_os = "android") { crate::android::local_network(&app, ask).await } else { Ok(true) }
+}
+
+/// Membuka pengaturan sistem tempat izin jaringan lokal diatur.
+#[tauri::command]
+pub async fn lan_open_settings(app: AppHandle) -> AppResult<()> {
+    if cfg!(target_os = "android") { crate::android::open_app_settings(&app).await } else { crate::lan::open_system_settings() }
+}
+
 #[tauri::command]
 pub async fn lan_share(
     app: AppHandle,

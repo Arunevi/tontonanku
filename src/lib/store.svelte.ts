@@ -10,6 +10,7 @@ import type {
   NetStatus,
   InviteNotice,
   OfferNotice,
+  LanStatus,
   Peer,
   Settings,
   SortBy,
@@ -182,7 +183,8 @@ class AppStore {
   /** Dialog undang nonton bareng terbuka. */
   partyPicker = $state(false);
   peers = $state<Peer[]>([]);
-  lanRunning = $state(false);
+  /** Keadaan fitur jaringan lokal; dipakai untuk menjelaskan kenapa perangkat lain tidak terlihat. */
+  lan = $state<LanStatus | null>(null);
   transfers = $state<Record<string, TransferProgress>>({});
   party = $state<Party | null>(null);
   /** Jumlah video baru di semua langganan (untuk lencana di menu). */
@@ -408,6 +410,8 @@ class AppStore {
   async afterRestore(r: RestoreResult) {
     this.settings = await api.getSettings();
     this.applyTheme();
+    await this.refreshLan();
+    if (this.settings.lanEnabled) void this.askLanPermission();
     this.bumpLibrary();
     this.refreshSubscriptionBadge();
     this.toast(
@@ -536,14 +540,11 @@ class AppStore {
   // ---------- Jaringan lokal ----------
 
   private async initLan() {
-    try {
-      const s = await api.lanStatus();
-      this.lanRunning = s.running;
-      this.peers = s.peers;
-    } catch {
-      /* abaikan */
-    }
     await api.onPeers((p) => (this.peers = p));
+    await api.onLanStatus((s) => this.applyLan(s));
+    await this.refreshLan();
+    // HP yang hanya menerima kiriman tidak pernah membuka daftar perangkat, jadi izinnya ditanyakan di sini.
+    if (this.settings?.lanEnabled) void this.askLanPermission();
     await api.onOffer((o) => this.onOffer(o));
     await api.onTransfer((t) => this.onTransfer(t));
     await api.onPartyInvite((i) => this.onInvite(i));
@@ -557,14 +558,28 @@ class AppStore {
     });
   }
 
+  private applyLan(s: LanStatus) {
+    this.lan = s;
+    this.peers = s.peers;
+  }
+
   async refreshLan() {
     try {
-      const s = await api.lanStatus();
-      this.lanRunning = s.running;
-      this.peers = s.peers;
+      this.applyLan(await api.lanStatus());
     } catch {
       /* abaikan */
     }
+  }
+
+  /** Android 17+: tanpa izin ini perangkat lain tidak bisa ditemukan. Di sistem lain langsung selesai. */
+  private askLanPermission() {
+    return api.lanPermission(true).catch(() => false);
+  }
+
+  async setLan(on: boolean) {
+    if (on) await this.askLanPermission();
+    await this.saveSettings({ lanEnabled: on });
+    await this.refreshLan();
   }
 
   private onOffer(o: OfferNotice) {

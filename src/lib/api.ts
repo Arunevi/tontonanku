@@ -167,6 +167,12 @@ export interface Backend {
 
   // Jaringan lokal
   lanStatus(): Promise<LanStatus>;
+  /** Sapa semua alamat di jaringan sekali lagi. */
+  lanSearch(): Promise<void>;
+  /** Izin jaringan lokal (Android 17+). `ask` menampilkan pertanyaannya bila belum diizinkan. */
+  lanPermission(ask: boolean): Promise<boolean>;
+  /** Buka pengaturan sistem tempat izin jaringan lokal diatur. */
+  lanOpenSettings(): Promise<void>;
   /** Kirim beberapa video, atau satu koleksi utuh (`collectionId`). */
   lanShare(peerId: string, videoIds: string[], collectionId?: number | null): Promise<ShareResult>;
   lanAcceptOffer(offerId: string): Promise<void>;
@@ -179,6 +185,7 @@ export interface Backend {
   partyControl(action: "play" | "pause" | "seek", position: number): Promise<void>;
   partyLeave(): Promise<void>;
   onPeers(cb: (peers: Peer[]) => void): Promise<Unlisten>;
+  onLanStatus(cb: (s: LanStatus) => void): Promise<Unlisten>;
   onOffer(cb: (o: OfferNotice) => void): Promise<Unlisten>;
   onTransfer(cb: (t: TransferProgress) => void): Promise<Unlisten>;
   onPartyInvite(cb: (i: InviteNotice) => void): Promise<Unlisten>;
@@ -331,6 +338,9 @@ async function createTauriBackend(): Promise<Backend> {
     onSubscriptionsChanged: (cb) => listen("subscriptions://changed", () => cb()),
 
     lanStatus: () => invoke("lan_status"),
+    lanSearch: () => invoke("lan_search"),
+    lanPermission: (ask) => invoke("lan_permission", { ask }),
+    lanOpenSettings: () => invoke("lan_open_settings"),
     lanShare: (peerId, videoIds, collectionId = null) => invoke("lan_share", { peerId, videoIds, collectionId }),
     lanAcceptOffer: (offerId) => invoke("lan_accept_offer", { offerId }),
     lanDeclineOffer: (offerId) => invoke("lan_decline_offer", { offerId }),
@@ -342,6 +352,7 @@ async function createTauriBackend(): Promise<Backend> {
     partyControl: (action, position) => invoke("party_control", { action, position }),
     partyLeave: () => invoke("party_leave"),
     onPeers: (cb) => listen<Peer[]>("lan://peers", (e) => cb(e.payload)),
+    onLanStatus: (cb) => listen<LanStatus>("lan://status", (e) => cb(e.payload)),
     onOffer: (cb) => listen<OfferNotice>("lan://offer", (e) => cb(e.payload)),
     onTransfer: (cb) => listen<TransferProgress>("lan://transfer", (e) => cb(e.payload)),
     onPartyInvite: (cb) => listen<InviteNotice>("lan://party-invite", (e) => cb(e.payload)),

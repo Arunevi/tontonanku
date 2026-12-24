@@ -196,6 +196,8 @@ let mockStorage = location.search.includes("hp=1")
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
+const lanDemo = new URLSearchParams(location.search).get("lan");
+
 export function createMockBackend(): Backend {
   const withCollections = (): Collection[] =>
     collections.map((c) => {
@@ -560,17 +562,24 @@ export function createMockBackend(): Backend {
     backupDownloadMissing: async () => 2,
     backupForgetMissing: async () => {},
 
+    // `?lan=blocked|offline|failed|kosong` meniru perangkat yang tidak menemukan siapa pun.
     lanStatus: async () => ({
       running: settings.lanEnabled,
+      state: !settings.lanEnabled ? "off" : lanDemo && lanDemo !== "kosong" ? (lanDemo as "blocked") : "ready",
+      error: lanDemo === "failed" ? "Port 47391 sedang dipakai aplikasi lain (Address already in use)." : null,
+      os: new URLSearchParams(location.search).get("os") ?? "macos",
       deviceName: settings.deviceName,
       port: 47390,
-      peers: settings.lanEnabled
+      peers: settings.lanEnabled && !lanDemo
         ? [
             { id: "p1", name: "Laptop Kantor", ip: "192.168.1.20", port: 47390, os: "windows", shareVersion: 2 },
             { id: "p2", name: "HP Fajar", ip: "192.168.1.31", port: 47390, os: "android", shareVersion: 2 },
           ]
         : [],
     }),
+    lanSearch: async () => {},
+    lanPermission: async () => true,
+    lanOpenSettings: async () => {},
     lanShare: async (_peer, ids) => (await delay(400), { count: ids.length || 3, skipped: 0 }),
     lanAcceptOffer: async () => {},
     lanDeclineOffer: async () => {},
@@ -582,6 +591,7 @@ export function createMockBackend(): Backend {
     partyControl: async () => {},
     partyLeave: async () => {},
     onPeers: async () => () => {},
+    onLanStatus: async () => () => {},
     onOffer: async () => () => {},
     onTransfer: async () => () => {},
     onPartyInvite: async () => () => {},

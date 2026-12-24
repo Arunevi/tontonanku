@@ -31,13 +31,14 @@ import java.security.MessageDigest
 /**
  * Hal-hal yang hanya bisa dilakukan lewat Android sendiri: membaca clipboard, memasang APK
  * pembaruan, izin menyimpan di folder Movies, memilih berkas cadangan, menerima tautan dari
- * menu Bagikan, dan notifikasi unduhan.
+ * menu Bagikan, notifikasi unduhan, dan izin jaringan lokal.
  * Dipanggil dari Rust (`android.rs`).
  */
 @TauriPlugin(
   permissions = [
     Permission(strings = [Manifest.permission.WRITE_EXTERNAL_STORAGE], alias = "storage"),
-    Permission(strings = ["android.permission.POST_NOTIFICATIONS"], alias = "notifications")
+    Permission(strings = ["android.permission.POST_NOTIFICATIONS"], alias = "notifications"),
+    Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "localNetwork")
   ]
 )
 class TtkPlugin(private val activity: Activity) : Plugin(activity) {
@@ -99,6 +100,43 @@ class TtkPlugin(private val activity: Activity) : Plugin(activity) {
   @PermissionCallback
   fun notificationsPermission(invoke: Invoke) {
     invoke.resolve()
+  }
+
+  // ---------- Jaringan lokal ----------
+
+  /** Izinnya baru ada di Android 17 (API 37); sebelumnya jaringan lokal selalu boleh. */
+  private fun localNetworkGranted(): Boolean =
+    Build.VERSION.SDK_INT < 37 || getPermissionState("localNetwork") == PermissionState.GRANTED
+
+  @Command
+  fun localNetworkState(invoke: Invoke) {
+    val out = JSObject()
+    out.put("granted", localNetworkGranted())
+    invoke.resolve(out)
+  }
+
+  @Command
+  fun requestLocalNetwork(invoke: Invoke) {
+    if (localNetworkGranted()) {
+      localNetworkState(invoke)
+    } else {
+      requestPermissionForAlias("localNetwork", invoke, "localNetworkPermission")
+    }
+  }
+
+  @PermissionCallback
+  fun localNetworkPermission(invoke: Invoke) {
+    localNetworkState(invoke)
+  }
+
+  @Command
+  fun openAppSettings(invoke: Invoke) {
+    try {
+      activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()))
+      invoke.resolve()
+    } catch (e: ActivityNotFoundException) {
+      invoke.reject("Pengaturan aplikasi tidak bisa dibuka di HP ini.")
+    }
   }
 
   // ---------- Pembaruan aplikasi ----------

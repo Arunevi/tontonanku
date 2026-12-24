@@ -14,6 +14,7 @@ mod manage;
 mod marks;
 mod media;
 mod net;
+mod netif;
 mod state;
 mod storage;
 mod subscriptions;
@@ -151,6 +152,9 @@ pub fn run() {
             commands::download_subscription_item,
             commands::skip_subscription_item,
             commands::lan_status,
+            commands::lan_search,
+            commands::lan_permission,
+            commands::lan_open_settings,
             commands::lan_share,
             commands::lan_accept_offer,
             commands::lan_decline_offer,

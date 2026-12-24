@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Laptop, LoaderCircle, Monitor, Send, Smartphone, Wifi } from "@lucide/svelte";
+  import { Laptop, LoaderCircle, Monitor, Send, Smartphone } from "@lucide/svelte";
   import { api } from "../api";
   import { formatBytes } from "../format";
   import { store, type ShareTarget } from "../store.svelte";
   import type { Video } from "../types";
   import Modal from "./Modal.svelte";
+  import PeerSearch from "./PeerSearch.svelte";
 
   let { target, onclose }: { target: ShareTarget; onclose: () => void } = $props();
   let sending = $state<string | null>(null);
@@ -42,12 +43,6 @@
       sending = null;
     }
   }
-
-  function openSettings() {
-    onclose();
-    store.leaveWatch();
-    store.route = "settings";
-  }
 </script>
 
 <Modal title="Kirim ke perangkat lain" {onclose}>
@@ -60,16 +55,8 @@
       {#each videos as v (v.id)}<li class="truncate">· {v.title}</li>{/each}
     </ul>
   {/if}
-  {#if !store.lanRunning}
-    <div class="mt-4 rounded-xl bg-sunken p-4 text-sm">
-      <p>Fitur jaringan lokal masih mati.</p>
-      <button class="btn-soft mt-3 h-9" onclick={openSettings}><Wifi class="size-4" /> Nyalakan di Pengaturan</button>
-    </div>
-  {:else if store.peers.length === 0}
-    <div class="mt-4 flex items-start gap-3 rounded-xl bg-sunken p-4 text-sm text-muted">
-      <LoaderCircle class="mt-0.5 size-4 shrink-0 animate-spin" />
-      <p>Mencari perangkat… Buka TontonanKu di perangkat lain yang tersambung ke Wi-Fi atau jaringan yang sama, lalu nyalakan "Berbagi di jaringan lokal" di sana.</p>
-    </div>
+  {#if store.peers.length === 0}
+    <div class="mt-4 rounded-xl bg-sunken p-4"><PeerSearch /></div>
   {:else}
     <div class="mt-4 flex flex-col gap-2">
       {#each store.peers as p (p.id)}

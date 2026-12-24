@@ -59,6 +59,9 @@ struct BackupSettings {
     max_parallel: u32,
     theme: String,
     autoplay_next: bool,
+    /// Kosong di cadangan versi 0.2.13 ke bawah.
+    #[serde(default)]
+    lan_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,6 +298,7 @@ pub fn export(db: &Db, settings: &crate::db::Settings) -> AppResult<Backup> {
             max_parallel: settings.max_parallel,
             theme: settings.theme.clone(),
             autoplay_next: settings.autoplay_next,
+            lan_enabled: Some(settings.lan_enabled),
         }),
         videos,
         collections,
@@ -612,8 +616,11 @@ fn restore_settings(app: &AppHandle, b: &Backup) -> AppResult<()> {
         s.theme = old.theme.clone();
     }
     s.autoplay_next = old.autoplay_next;
+    // Tanpa ini berbagi mati diam-diam setelah pasang ulang, dan perangkat lain tidak menemukannya.
+    s.lan_enabled |= old.lan_enabled.unwrap_or(false);
     st.db.save_settings(&s)?;
-    st.set_settings(s);
+    st.set_settings(s.clone());
+    crate::lan::apply(app, s.lan_enabled, &s.device_name);
     Ok(())
 }
 

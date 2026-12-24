@@ -206,6 +206,8 @@ jobs:
             unzip -p "$APK" 'classes*.dex' | grep -aq "Lid/tontonanku/app/$cls;" || { echo "::error::$cls tidak ada di APK"; exit 1; }
           done
           "$(dirname "$AAPT2")/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest'
+          # Android 17+ menahan jaringan lokal bila izin ini tidak ada di APK.
+          "$AAPT2" dump permissions "$APK" | grep -q 'android.permission.ACCESS_LOCAL_NETWORK' || { echo "::error::Izin ACCESS_LOCAL_NETWORK tidak ada di APK"; exit 1; }
           "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E 'extractNativeLibs|minSdkVersion|targetSdkVersion|versionName|uses-permission' -A1 | grep -E 'extractNativeLibs|SdkVersion|versionName|name=' || true
 
       - name: Unggah hasil build
@@ -280,7 +282,9 @@ jobs:
             else
               echo "**Android:** versi lama harus dicopot dulu, karena Android menolak memasang versi ini di atasnya."
             fi
-            echo "Versi 0.2.11 ke bawah menyimpan video di folder aplikasi yang **ikut terhapus saat dicopot**. Kirim dulu videonya ke komputer (Galeri → Pilih → Kirim ke perangkat lain), lalu kirim balik setelah versi ini terpasang."
+            echo "**Sebelum mencopot versi lama, amankan videonya:**"
+            echo "- 0.2.12: Pengaturan → Cadangan → Pindahkan, sampai tertulis Aman."
+            echo "- 0.2.11 ke bawah: videonya **ikut terhapus saat dicopot**. Kirim dulu ke komputer (Galeri → Pilih → Kirim ke perangkat lain), lalu kirim balik setelah versi ini terpasang. Di Android 17, kirim lewat Wi-Fi baru bisa mulai 0.2.14, jadi salin lewat kabel USB dan pastikan semua videonya sudah ada di komputer sebelum mencopot."
             echo "SELESAI"
           } >> "$GITHUB_OUTPUT"
 

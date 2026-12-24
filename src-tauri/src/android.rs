@@ -61,6 +61,18 @@ pub async fn ask_notifications(app: &AppHandle) -> AppResult<()> {
     call(app, "askNotifications", serde_json::json!({})).await.map(|_| ())
 }
 
+/// Izin jaringan lokal (Android 17+): tanpa izin ini semua lalu lintas ke perangkat lain di
+/// Wi-Fi yang sama ditahan, termasuk siaran penemuan. `ask` menampilkan pertanyaannya.
+pub async fn local_network(app: &AppHandle, ask: bool) -> AppResult<bool> {
+    let command = if ask { "requestLocalNetwork" } else { "localNetworkState" };
+    Ok(call(app, command, serde_json::json!({})).await?["granted"].as_bool().unwrap_or(false))
+}
+
+/// Membuka halaman TontonanKu di Pengaturan Android (izin, setelah pertanyaannya ditolak).
+pub async fn open_app_settings(app: &AppHandle) -> AppResult<()> {
+    call(app, "openAppSettings", serde_json::json!({})).await.map(|_| ())
+}
+
 /// Teks yang dibagikan dari aplikasi lain (mis. YouTube → Bagikan), sekali ambil.
 pub async fn take_shared(app: &AppHandle) -> AppResult<String> {
     Ok(text(&call(app, "takeShared", serde_json::json!({})).await?, "text"))
