@@ -9,15 +9,17 @@
   import PeerSearch from "../components/PeerSearch.svelte";
   import Segmented from "../components/Segmented.svelte";
   import ToolsSetup from "../components/ToolsSetup.svelte";
+  import WifiDialog from "../components/WifiDialog.svelte";
 
   let tools = $state<ToolInfo | null>(null);
   let wifi = $state<WifiInfo | null>(null);
   let wifiLoading = $state(false);
-  /** Wi-Fi pilihan, ditambah yang tersimpan; yang pernah dipilih tetap tampil walau tidak tersimpan lagi. */
-  const wifiNames = $derived.by(() => {
-    const names = [...(wifi?.saved ?? [])];
-    for (const n of s.wifiAllowed ?? []) if (!names.includes(n)) names.push(n);
-    return names;
+  let wifiOpen = $state(false);
+  /** Ringkasan pilihan untuk baris di Pengaturan; daftar lengkapnya ada di popup. */
+  const wifiSummary = $derived.by(() => {
+    const list = s.wifiAllowed ?? [];
+    if (!list.length) return "Semua jaringan boleh";
+    return list.slice(0, 2).join(", ") + (list.length > 2 ? ` dan ${list.length - 2} lainnya` : "");
   });
   let updating = $state(false);
   let updateMessage = $state<{ ok: boolean; text: string } | null>(null);
@@ -139,6 +141,17 @@
   </div>
 {/snippet}
 
+{#if wifiOpen}
+  <WifiDialog
+    {wifi}
+    allowed={s.wifiAllowed ?? []}
+    loading={wifiLoading}
+    ontoggle={toggleWifi}
+    onreload={loadWifi}
+    onclose={() => (wifiOpen = false)}
+  />
+{/if}
+
 <header class="pt-4">
   <h1 class="page-title">Pengaturan</h1>
   <p class="mt-1 text-sm text-muted">Semua data tersimpan di perangkat ini.</p>
@@ -183,14 +196,15 @@
   <section class="card divide-y divide-line">
     <h2 class="px-6 pb-3 pt-5 text-xs font-semibold uppercase tracking-wider text-muted">Wi-Fi untuk mengunduh</h2>
     <div class="px-6 py-5">
-      <div class="flex items-start gap-6">
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
         {@render row(
           "Unduh hanya di Wi-Fi pilihan",
-          "Centang Wi-Fi yang boleh dipakai mengunduh. Bila tidak ada yang dicentang, semua jaringan boleh. Di Wi-Fi lain, semua unduhan termasuk langganan dijeda sampai kamu lanjutkan manual, dan langsung lanjut saat kembali ke Wi-Fi pilihan.",
+          "Di Wi-Fi lain, semua unduhan termasuk langganan dijeda sampai kamu lanjutkan manual, dan langsung lanjut saat kembali ke Wi-Fi pilihan.",
         )}
-        <button class="btn-ghost h-9 shrink-0 px-3 text-xs text-muted" onclick={loadWifi} disabled={wifiLoading}>
-          <RefreshCw class="size-3.5 {wifiLoading ? 'animate-spin' : ''}" /> Muat ulang
-        </button>
+        <div class="flex w-full items-center gap-3 md:w-auto md:max-w-[300px]">
+          <span class="min-w-0 flex-1 truncate text-[13px] text-muted" title={(s.wifiAllowed ?? []).join(", ")}>{wifiSummary}</span>
+          <button class="btn-soft h-10 shrink-0" onclick={() => (wifiOpen = true)}><Wifi class="size-4" /> Pilih Wi-Fi</button>
+        </div>
       </div>
 
       {#if wifi}
@@ -219,23 +233,6 @@
               {wifi.platform === "mac" ? "Izinkan akses lokasi" : "Buka pengaturan lokasi"}
             </button>
           </div>
-        {/if}
-
-        {#if wifiNames.length}
-          <ul class="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
-            {#each wifiNames as name (name)}
-              {const on = $derived((s.wifiAllowed ?? []).includes(name))}
-              <li>
-                <label class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm {on ? 'border-accent/50 bg-accent-soft' : 'border-line'}">
-                  <input type="checkbox" checked={on} onchange={(e) => toggleWifi(name, e.currentTarget.checked)} class="accent-[var(--accent)]" />
-                  <span class="min-w-0 flex-1 truncate" title={name}>{name}</span>
-                  {#if wifi.status.ssid === name}<span class="shrink-0 rounded-md bg-fg/5 px-1.5 py-0.5 text-[10px] font-semibold text-muted">Sekarang</span>{/if}
-                </label>
-              </li>
-            {/each}
-          </ul>
-        {:else}
-          <p class="mt-4 text-[13px] text-muted">Belum ada Wi-Fi tersimpan yang terbaca di komputer ini.</p>
         {/if}
       {:else if wifiLoading}
         <p class="mt-4 flex items-center gap-2 text-[13px] text-muted"><LoaderCircle class="size-4 animate-spin" /> Membaca Wi-Fi…</p>
